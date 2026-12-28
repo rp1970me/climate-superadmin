@@ -1,8 +1,8 @@
 {
-  "build_id": "bld-20261228T0710Z-a1b2c3d4",
+  "build_id": "bld-20261228T0720Z-b2c3d4e5",
   "version": "0.2.5",
-  "branch": "main",
-  "commit_message": "bld-20261228T0710Z-a1b2c3d4: v0.2.5 initialize repository infra (README, CHANGELOG, deploy_build.ps1, CI gate, snapshot workflow)",
+  "branch": "local",
+  "commit_message": "bld-20261228T0720Z-b2c3d4e5: v0.2.5 initialize repository infra (README, CHANGELOG, deploy_build.ps1, CI gate, snapshot workflow)",
   "files": [
     "README.md",
     "CHANGELOG.md",

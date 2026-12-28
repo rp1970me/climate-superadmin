@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T0710Z-a1b2c3d4 | deploy_build.ps1
+# FILE_BUILD: bld-20261228T0720Z-b2c3d4e5 | deploy_build.ps1
 [CmdletBinding()]
 param(
     [string]$ManifestPath = "build_manifest.json"
@@ -214,4 +214,4 @@ if (-not [string]::IsNullOrWhiteSpace($postDeploy)) {
         Fail "post_deploy command failed with exit code $LASTEXITCODE." $LASTEXITCODE
     }
 }
-# BUILD_END: bld-20261228T0710Z-a1b2c3d4 | deploy_build.ps1 | add automated deploy script for climate-superadmin main branch
+# BUILD_END: bld-20261228T0720Z-b2c3d4e5 | deploy_build.ps1 | add automated deploy script for climate-superadmin local branch
