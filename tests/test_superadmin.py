@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | tests/test_superadmin.py
+# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -401,7 +401,7 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertIn("Удалить инстанс", body)
         self.assertNotIn("instDeleteBtn", body)
         self.assertNotIn("instDeleteForm", body)
-        for fid in ("fHost", "fPort", "fAutoPort"):
+        for fid in ("fHaId", "fPort", "fAutoPort"):
             self.assertIn(f"id=\x22{fid}\x22", body)
         self.assertIn("Информация", body)
         self.assertNotIn("Справка", body)
@@ -587,7 +587,7 @@ class ClimateSuperadminTests(unittest.TestCase):
             self.assertEqual(r_ho["headers"]["Location"], "http://smart-ic-1:18098/auth/handoff?ticket=tkt-xyz")
 
         runner.dispatch_http_request(self.store, "POST", "/action", body_text="action=delete_ha_host&ha_id=ha-1")
-        self.assertEqual(self.store.get_instance("ic-1")["ha_id"], "")
+        self.assertIsNone(self.store.get_instance("ic-1"))
 
 
     def test_v031_host_discover_and_attach_instances(self) -> None:
@@ -674,12 +674,63 @@ class ClimateSuperadminTests(unittest.TestCase):
                 new_inst = next(i for i in all_insts if i["instance_id"] != "smart-ic-existing")
                 self.assertEqual(new_inst["ha_id"], "sandbox-host")
                 self.assertEqual(new_inst["internal_url"], "http://host.docker.internal:18098")
-                self.assertEqual(new_inst["external_url"], "http://localhost:18098")
+                self.assertEqual(new_inst["external_url"], "")
+                self.assertEqual(poller.resolve_instance_browser_url(new_inst, store.get_ha_host("sandbox-host")), "http://localhost:18098")
                 self.assertEqual(new_inst["instance_uuid"], "uuid-new-18098")
             finally:
                 store.close()
 
 
+    def test_v032_host_model_browser_url_inherit_override_and_cascade_update(self) -> None:
+        import os
+        from poller import resolve_instance_browser_url
+        from web_ui import render_dashboard_page
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SuperadminStore(os.path.join(tmp, "sa.db"))
+            try:
+                h = store.upsert_ha_host(
+                    ha_id="stand",
+                    name="Stand",
+                    internal_host="http://host.docker.internal",
+                    browser_url="http://localhost:$port",
+                )
+                self.assertEqual(h["internal_host"], "http://host.docker.internal")
+                self.assertEqual(h["ha_url"], "")
+
+                inst = store.upsert_instance(
+                    instance_id="smart-ic-1",
+                    display_name="Smart-IC #1",
+                    service_type="ac",
+                    internal_url="http://host.docker.internal:18098",
+                    external_url="",
+                    ha_id="stand",
+                )
+                self.assertEqual(resolve_instance_browser_url(inst, h), "http://localhost:18098")
+
+                inst_ovr = dict(inst, external_url="http://stand-override:18888")
+                self.assertEqual(resolve_instance_browser_url(inst_ovr, h), "http://stand-override:18888")
+
+                h2 = store.upsert_ha_host(
+                    ha_id="stand",
+                    name="Stand",
+                    internal_host="http://stand-v2.local",
+                    browser_url="http://stand.local",
+                )
+                inst_after = store.get_instance("smart-ic-1")
+                self.assertIsNotNone(inst_after)
+                self.assertEqual(inst_after["internal_url"], "http://stand-v2.local:18098")
+                self.assertEqual(resolve_instance_browser_url(inst_after, h2), "http://stand.local:18098")
+
+                page = render_dashboard_page(store)
+                self.assertIn("Хосты (1)", page)
+                self.assertIn("http://stand.local:18098", page)
+                self.assertNotIn('id="fHost"', page)
+
+                self.assertTrue(store.delete_ha_host("stand", delete_instances=True))
+                self.assertIsNone(store.get_instance("smart-ic-1"))
+            finally:
+                store.close()
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261228T1648Z-8a3f2d1c | tests/test_superadmin.py | add v0.3.1 host-level instance discovery and bulk attach tests
+# BUILD_END: bld-20261228T1712Z-6f3b8d2e | tests/test_superadmin.py | add v0.3.2 tests for host model, $port browser_url, override, and cascade update

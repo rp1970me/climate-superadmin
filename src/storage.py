@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/storage.py
+# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | src/storage.py
 import ipaddress
 import json
 import sqlite3
@@ -114,7 +114,8 @@ class SuperadminStore:
                 CREATE TABLE IF NOT EXISTS ha_hosts (
                     ha_id TEXT PRIMARY KEY,
                     name TEXT NOT NULL DEFAULT '',
-                    ha_url TEXT NOT NULL,
+                    internal_host TEXT NOT NULL DEFAULT '',
+                    ha_url TEXT NOT NULL DEFAULT '',
                     browser_url TEXT NOT NULL DEFAULT '',
                     ha_ok INTEGER,
                     supervisor_ok INTEGER,
@@ -146,6 +147,9 @@ class SuperadminStore:
             ):
                 if col_name not in inst_cols:
                     self._conn.execute(f"ALTER TABLE instances ADD COLUMN {col_name} {col_def}")
+            ha_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(ha_hosts)").fetchall()}
+            if "internal_host" not in ha_cols:
+                self._conn.execute("ALTER TABLE ha_hosts ADD COLUMN internal_host TEXT NOT NULL DEFAULT ''")
             snap_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(poll_snapshots)").fetchall()}
             for col_name, col_def in (
                 ("instance_uuid", "TEXT NOT NULL DEFAULT ''"),
@@ -524,33 +528,56 @@ class SuperadminStore:
         *,
         ha_id: str,
         name: str,
-        ha_url: str,
+        internal_host: str = "",
+        ha_url: str = "",
         browser_url: str = "",
         ha_ok: bool | None = None,
         supervisor_ok: bool | None = None,
     ) -> dict[str, Any]:
+        import urllib.parse as _up
+
         clean_id = str(ha_id or "").strip()
-        clean_url = str(ha_url or "").strip().rstrip("/")
         if not clean_id:
             raise ValueError("ha_id обязателен")
-        if not clean_url or not (clean_url.startswith("http://") or clean_url.startswith("https://")):
-            raise ValueError("ha_url должен начинаться с http:// или https://")
+        clean_ha_url = str(ha_url or "").strip().rstrip("/")
+        if clean_ha_url and not (clean_ha_url.startswith("http://") or clean_ha_url.startswith("https://")):
+            clean_ha_url = "http://" + clean_ha_url
+        raw_ihost = str(internal_host or "").strip().rstrip("/")
+        if not raw_ihost and clean_ha_url:
+            p_ha = _up.urlparse(clean_ha_url)
+            if p_ha.hostname:
+                raw_ihost = f"{p_ha.scheme}://{p_ha.hostname}"
+        if raw_ihost and not (raw_ihost.startswith("http://") or raw_ihost.startswith("https://")):
+            raw_ihost = "http://" + raw_ihost
+        if not raw_ihost:
+            raise ValueError("Внутренний адрес хоста обязателен")
+        p_ih = _up.urlparse(raw_ihost)
+        if not p_ih.hostname:
+            raise ValueError("Некорректный внутренний адрес хоста")
+        clean_ihost = f"{p_ih.scheme}://{p_ih.hostname}"
         b_url = str(browser_url or "").strip().rstrip("/")
+        if b_url and not (b_url.startswith("http://") or b_url.startswith("https://")):
+            b_url = "http://" + b_url
         now = _utc_iso()
         with self._lock, self._conn:
-            cur = self._conn.execute("SELECT created_at, oauth_refresh_token_enc FROM ha_hosts WHERE ha_id = ?", (clean_id,)).fetchone()
+            cur = self._conn.execute(
+                "SELECT internal_host, created_at, oauth_refresh_token_enc FROM ha_hosts WHERE ha_id = ?",
+                (clean_id,),
+            ).fetchone()
             created_at = str(cur["created_at"]) if cur else now
             tok_enc = str(cur["oauth_refresh_token_enc"] or "") if cur else ""
+            old_ihost = str(cur["internal_host"] or "") if cur else ""
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO ha_hosts (
-                    ha_id, name, ha_url, browser_url, ha_ok, supervisor_ok, oauth_refresh_token_enc, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ha_id, name, internal_host, ha_url, browser_url, ha_ok, supervisor_ok, oauth_refresh_token_enc, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clean_id,
                     str(name or clean_id).strip() or clean_id,
-                    clean_url,
+                    clean_ihost,
+                    clean_ha_url,
                     b_url,
                     None if ha_ok is None else (1 if ha_ok else 0),
                     None if supervisor_ok is None else (1 if supervisor_ok else 0),
@@ -559,14 +586,34 @@ class SuperadminStore:
                     now,
                 ),
             )
+            if cur and old_ihost != clean_ihost:
+                bound_rows = self._conn.execute(
+                    "SELECT instance_id, internal_url FROM instances WHERE ha_id = ?",
+                    (clean_id,),
+                ).fetchall()
+                for brow in bound_rows:
+                    old_iurl = str(brow["internal_url"] or "")
+                    p_old = _up.urlparse(old_iurl)
+                    if p_old.port:
+                        new_iurl = f"{clean_ihost}:{p_old.port}"
+                    else:
+                        new_iurl = clean_ihost
+                    if new_iurl != old_iurl:
+                        self._conn.execute(
+                            "UPDATE instances SET internal_url = ?, updated_at = ? WHERE instance_id = ?",
+                            (new_iurl, now, str(brow["instance_id"])),
+                        )
         return self.get_ha_host(clean_id) or {}
 
-    def delete_ha_host(self, ha_id: str) -> bool:
+    def delete_ha_host(self, ha_id: str, *, delete_instances: bool = False) -> bool:
         clean = str(ha_id or "").strip()
         if not clean:
             return False
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM ha_hosts WHERE ha_id = ?", (clean,))
-            self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
+            if delete_instances:
+                self._conn.execute("DELETE FROM instances WHERE ha_id = ?", (clean,))
+            else:
+                self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
             return cur.rowcount > 0
-# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/storage.py | add ha_hosts, controller_keys, probe_ports, controller CIDRs, and instance Stage 2 fields
+# BUILD_END: bld-20261228T1712Z-6f3b8d2e | src/storage.py | add internal_host attribute to hosts, cascade internal_url update, optional ha_url

@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | src/runner.py
+# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | src/runner.py
 import json
 import signal
 import threading
@@ -80,10 +80,16 @@ def dispatch_http_request(
         auto_port = bool(payload.get("auto_port"))
         raw_url = str(payload.get("url") or "").strip()
         host_val = str(payload.get("host") or "").strip()
+        ha_id_val = str(payload.get("ha_id") or "").strip()
+        if ha_id_val and not host_val:
+            h_obj = store.get_ha_host(ha_id_val)
+            if not h_obj:
+                return _json_response({"ok": False, "error": f"Хост '{ha_id_val}' не найден."}, status_code=404)
+            host_val = str(h_obj.get("internal_host") or h_obj.get("ha_url") or "").strip()
         port_val = str(payload.get("port") or "").strip()
         target_host = host_val or raw_url
         if not target_host:
-            return _json_response({"ok": False, "error": "Укажите IP/хост инстанса."}, status_code=400)
+            return _json_response({"ok": False, "error": "Выберите хост."}, status_code=400)
         ok_v, err_v, norm_h, norm_p = validate_host_port(target_host, port_val, auto_port=auto_port)
         if not ok_v:
             return _json_response({"ok": False, "error": err_v}, status_code=400)
@@ -206,8 +212,14 @@ def dispatch_http_request(
                 msg, lvl = "Некорректный интервал опроса.", "err"
         elif act == "save_instance":
             try:
+                ha_id_val = str(form.get("ha_id") or "").strip()
                 raw_int = str(form.get("internal_url") or form.get("address") or "").strip()
                 host_in = str(form.get("host") or "").strip()
+                if ha_id_val and not host_in and not raw_int:
+                    h_obj = store.get_ha_host(ha_id_val)
+                    if not h_obj:
+                        raise ValueError(f"Хост '{ha_id_val}' не найден")
+                    host_in = str(h_obj.get("internal_host") or h_obj.get("ha_url") or "").strip()
                 port_in = str(form.get("port") or "").strip()
                 auto_port_in = str(form.get("auto_port") or "") in ("1", "true", "on")
                 if host_in:
@@ -271,7 +283,6 @@ def dispatch_http_request(
                     stype = "ac"
 
                 enabled_val = True if "enabled" not in form and not str(form.get("instance_id") or "").strip() else str(form.get("enabled") or "") in ("1", "true", "on")
-                ha_id_val = str(form.get("ha_id") or "").strip()
                 saved = store.upsert_instance(
                     instance_id=iid,
                     display_name=dname or iid,
@@ -378,19 +389,23 @@ def dispatch_http_request(
                     msg, lvl = str(p_res.get("error") or "Ошибка привязки."), "err"
         elif act == "save_ha_host":
             try:
-                ha_id = str(form.get("ha_id") or "").strip() or suggest_instance_id(str(form.get("ha_url") or ""), display_name=str(form.get("name") or ""), service_type="ha")
+                raw_ih = str(form.get("internal_host") or "").strip()
+                raw_ha_u = str(form.get("ha_url") or "").strip()
+                base_for_id = raw_ih or raw_ha_u or "http://host"
+                ha_id = str(form.get("ha_id") or "").strip() or suggest_instance_id(base_for_id, display_name=str(form.get("name") or ""), service_type="host")
                 saved_ha = store.upsert_ha_host(
                     ha_id=ha_id,
                     name=str(form.get("name") or ha_id).strip(),
-                    ha_url=str(form.get("ha_url") or "").strip(),
+                    internal_host=raw_ih,
+                    ha_url=raw_ha_u,
                     browser_url=str(form.get("browser_url") or "").strip(),
                 )
-                msg = f"HA-хост '{saved_ha['ha_id']}' сохранён."
+                msg = f"Хост '{saved_ha['name']}' сохранён."
                 if str(form.get("auto_discover") or "") in ("1", "true", "on"):
                     qs = urllib.parse.urlencode({"tab": "main", "discover_ha_id": saved_ha["ha_id"], "msg": msg, "lvl": "ok"})
                     return _redirect(f"/?{qs}")
             except Exception as exc:
-                msg, lvl = f"Ошибка сохранения HA-хоста: {exc}", "err"
+                msg, lvl = f"Ошибка сохранения хоста: {exc}", "err"
         elif act == "attach_host_instances":
             ha_id = str(form.get("ha_id") or "").strip()
             ha_host = store.get_ha_host(ha_id)
@@ -427,7 +442,7 @@ def dispatch_http_request(
                         stype = str(pdata.get("service_type") or cand.get("service_type") or "ac")
                         dname = str(pdata.get("display_name") or cand.get("display_name") or "").strip()
                         iid = suggest_instance_id(int_url, display_name=dname, service_type=stype, existing_ids=existing_ids)
-                        ext_url = normalize_instance_url(str(cand.get("external_url") or cand.get("suggested_external_url") or ""))
+                        ext_url = normalize_instance_url(str(cand.get("external_url") or ""))
                         saved_inst = store.upsert_instance(
                             instance_id=iid,
                             display_name=dname or iid,
@@ -454,10 +469,10 @@ def dispatch_http_request(
                         lvl = "warn"
         elif act == "delete_ha_host":
             ha_id = str(form.get("ha_id") or "").strip()
-            if store.delete_ha_host(ha_id):
-                msg = f"HA-хост '{ha_id}' удалён."
+            if store.delete_ha_host(ha_id, delete_instances=True):
+                msg = f"Хост '{ha_id}' и его инстансы удалены."
             else:
-                msg, lvl = f"HA-хост '{ha_id}' не найден.", "err"
+                msg, lvl = f"Хост '{ha_id}' не найден.", "err"
         else:
             msg, lvl = "Неизвестное действие.", "warn"
 
@@ -566,4 +581,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261228T1648Z-8a3f2d1c | src/runner.py | add /api/v1/ha_hosts/discover and attach_host_instances action
+# BUILD_END: bld-20261228T1712Z-6f3b8d2e | src/runner.py | host-based probe/save, inherit browser_url on attach, and edit/delete host

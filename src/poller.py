@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | src/poller.py
+# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -382,6 +382,31 @@ def probe_instance_auto(
     }
 
 
+def resolve_instance_browser_url(inst: dict[str, Any], ha_host: dict[str, Any] | None = None) -> str:
+    ext = str(inst.get("external_url") or "").strip().rstrip("/")
+    if ext:
+        return ext
+    int_url = str(inst.get("internal_url") or "").strip().rstrip("/")
+    raw_br = str((ha_host or {}).get("browser_url") or "").strip().rstrip("/")
+    if not raw_br:
+        return int_url
+    p_int = urllib.parse.urlparse(int_url).port if int_url else None
+    if "$port" in raw_br:
+        if p_int:
+            resolved = raw_br.replace("$port", str(p_int))
+        else:
+            resolved = raw_br.replace(":$port", "").replace("$port", "")
+        return normalize_instance_url(resolved) or resolved
+    norm_br = normalize_instance_url(raw_br)
+    if not norm_br:
+        return int_url
+    pb = urllib.parse.urlparse(norm_br)
+    if p_int and pb.hostname:
+        path_suffix = pb.path.rstrip("/") if pb.path and pb.path != "/" else ""
+        return f"{pb.scheme}://{pb.hostname}:{p_int}{path_suffix}"
+    return norm_br
+
+
 def discover_host_instances(
     ha_host: dict[str, Any],
     *,
@@ -389,24 +414,15 @@ def discover_host_instances(
     existing_instances: list[dict[str, Any]] | None = None,
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> dict[str, Any]:
-    raw_ha_url = str(ha_host.get("ha_url") or "").strip()
-    raw_browser_url = str(ha_host.get("browser_url") or "").strip()
-    norm_ha = normalize_instance_url(raw_ha_url) or normalize_instance_url(raw_browser_url)
+    raw_host = str(ha_host.get("internal_host") or ha_host.get("ha_url") or ha_host.get("browser_url") or "").strip()
+    norm_ha = normalize_instance_url(raw_host)
     if not norm_ha:
-        return {"ok": False, "error": "У HA-хоста не задан корректный URL."}
+        return {"ok": False, "error": "У хоста не задан корректный внутренний адрес."}
 
     parsed_ha = urllib.parse.urlparse(norm_ha)
     if not parsed_ha.hostname:
-        return {"ok": False, "error": "Не удалось извлечь имя хоста из URL HA-хоста."}
+        return {"ok": False, "error": "Не удалось извлечь имя хоста."}
     host_base = f"{parsed_ha.scheme}://{parsed_ha.hostname}"
-
-    browser_base = ""
-    if raw_browser_url:
-        norm_br = normalize_instance_url(raw_browser_url)
-        if norm_br:
-            pb = urllib.parse.urlparse(norm_br)
-            if pb.hostname and pb.hostname != parsed_ha.hostname:
-                browser_base = f"{pb.scheme}://{pb.hostname}"
 
     ports = [int(p) for p in (probe_ports or DEFAULT_INSTANCE_PORTS) if 1 <= int(p) <= 65535]
     if not ports:
@@ -432,10 +448,9 @@ def discover_host_instances(
         int_url = str(res.get("internal_url") or "").rstrip("/")
         uuid_val = str(res.get("instance_uuid") or "").strip()
         ex_id = (by_uuid.get(uuid_val) if uuid_val else "") or by_url.get(int_url, "")
-        ext_url = f"{browser_base}:{p_num}" if browser_base else ""
         res["already_added"] = bool(ex_id)
         res["existing_instance_id"] = ex_id
-        res["suggested_external_url"] = ext_url
+        res["suggested_external_url"] = resolve_instance_browser_url({"internal_url": int_url}, ha_host)
         return res
 
     found: list[dict[str, Any]] = []
@@ -522,7 +537,8 @@ def request_instance_handoff(
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     base_url = str(inst.get("internal_url") or "").rstrip("/")
-    browser_base = str(inst.get("external_url") or base_url).rstrip("/")
+    ha_host = store.get_ha_host(str(inst.get("ha_id") or "")) if store else None
+    browser_base = resolve_instance_browser_url(inst, ha_host).rstrip("/")
     hdrs = build_controller_auth_headers(store, inst)
     if not hdrs:
         return {"ok": False, "error": "Инстанс не привязан доверенным ключом."}
@@ -640,4 +656,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261228T1648Z-8a3f2d1c | src/poller.py | add parallel discover_host_instances for HA hosts using fastprobe ports
+# BUILD_END: bld-20261228T1712Z-6f3b8d2e | src/poller.py | add resolve_instance_browser_url with $port support and host internal_host discovery

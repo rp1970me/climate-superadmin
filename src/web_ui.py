@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | src/web_ui.py
+# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from config import APP_VERSION, TZ
+from poller import resolve_instance_browser_url
 from storage import SuperadminStore
 
 _ICON_OPEN = (
@@ -148,6 +149,7 @@ def render_dashboard_page(
 ) -> str:
     instances = store.list_instances_with_snapshots()
     ha_hosts = store.list_ha_hosts()
+    ha_hosts_by_id = {str(h.get("ha_id") or ""): h for h in ha_hosts}
     poll_sec = store.get_poll_interval_sec()
     probe_ports = store.get_probe_ports()
     probe_ports_str = ", ".join(str(p) for p in probe_ports)
@@ -174,7 +176,8 @@ def render_dashboard_page(
             eff_name = str(inst.get("effective_name") or iid)
             ha_loc = str(inst.get("ha_location_name") or "")
             ver = str(inst.get("version") or "")
-            ext_url = str(inst.get("external_url") or inst.get("internal_url") or "")
+            host_obj = ha_hosts_by_id.get(str(inst.get("ha_id") or ""))
+            ext_url = resolve_instance_browser_url(inst, host_obj)
             int_url = str(inst.get("internal_url") or "")
             online = bool(inst.get("online"))
             disabled = not bool(inst.get("enabled", 1))
@@ -286,22 +289,27 @@ def render_dashboard_page(
         hist_html = f'<div style="margin-top:14px;"><div class="sub-meta" style="margin-bottom:6px;"><b>Последние переносы:</b></div>{items_h}</div>'
 
     init_edit_json = json.dumps(_inst_to_modal_dict(edit_inst), ensure_ascii=False) if edit_inst else "null"
-    ha_host_opts = '<option value="">Автономный Docker (без HA-хоста)</option>' + "".join(
-        f'<option value="{html.escape(str(h["ha_id"]), quote=True)}">{html.escape(str(h.get("name") or h["ha_id"]))} ({html.escape(str(h["ha_url"]))})</option>'
-        for h in ha_hosts
-    )
+    if ha_hosts:
+        ha_host_opts = "".join(
+            f'<option value="{html.escape(str(h["ha_id"]), quote=True)}">{html.escape(str(h.get("name") or h["ha_id"]))} ({html.escape(str(h.get("internal_host") or h.get("ha_url") or ""))})</option>'
+            for h in ha_hosts
+        )
+    else:
+        ha_host_opts = '<option value="">Сначала добавьте хост</option>'
     ha_hosts_rows = "".join(
         f"""<tr>
           <td><strong>{html.escape(str(h.get("name") or h["ha_id"]))}</strong> <div class="sub-meta"><code>{html.escape(str(h["ha_id"]))}</code></div></td>
-          <td class="mono">{html.escape(str(h.get("ha_url") or ""))}</td>
+          <td class="mono">{html.escape(str(h.get("internal_host") or h.get("ha_url") or ""))}</td>
           <td class="mono">{html.escape(str(h.get("browser_url") or "—"))}</td>
+          <td class="mono">{html.escape(str(h.get("ha_url") or "—"))}</td>
           <td>
             <div class="row-actions">
               <button type="button" class="btn sm primary" onclick="openHostDiscoverModal(this)" data-ha-id="{html.escape(str(h["ha_id"]), quote=True)}" data-ha-name="{html.escape(str(h.get("name") or h["ha_id"]), quote=True)}">Найти инстансы</button>
-              <form method="post" action="/action" style="margin:0;" onsubmit="return confirm('Удалить HA-хост?');">
+              <button type="button" class="btn sm icon-btn" onclick="openHaHostModal(this)" data-host="{html.escape(json.dumps({"ha_id": h["ha_id"], "name": h.get("name") or "", "internal_host": h.get("internal_host") or h.get("ha_url") or "", "browser_url": h.get("browser_url") or "", "ha_url": h.get("ha_url") or ""}, ensure_ascii=False), quote=True)}" title="Редактировать хост" aria-label="Редактировать хост">{_ICON_EDIT}</button>
+              <form method="post" action="/action" style="margin:0;" onsubmit="return confirm('Удалить хост и все привязанные к нему инстансы?');">
                 <input type="hidden" name="action" value="delete_ha_host">
                 <input type="hidden" name="ha_id" value="{html.escape(str(h["ha_id"]), quote=True)}">
-                <button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить HA-хост" aria-label="Удалить HA-хост">{_ICON_DELETE}</button>
+                <button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить хост" aria-label="Удалить хост">{_ICON_DELETE}</button>
               </form>
             </div>
           </td>
@@ -313,10 +321,10 @@ def render_dashboard_page(
         ha_hosts_card = f"""
     <div class="card">
       <div class="card-head">
-        <h2>HA-хосты ({len(ha_hosts)})</h2>
+        <h2>Хосты ({len(ha_hosts)})</h2>
       </div>
       <table>
-        <thead><tr><th>Название</th><th>HA URL</th><th>Browser URL</th><th>Действия</th></tr></thead>
+        <thead><tr><th>Название</th><th>Внутренний адрес</th><th>URL для браузера</th><th>URL Home Assistant</th><th>Действия</th></tr></thead>
         <tbody>{ha_hosts_rows}</tbody>
       </table>
     </div>
@@ -340,7 +348,7 @@ def render_dashboard_page(
         <h2>Инстансы ({len(instances)})</h2>
         <div class="inline-row">
           <span class="sub-meta">Автоопрос каждые <b>{poll_sec}</b> с</span>
-          <button type="button" class="btn sm" onclick="openHaHostModal()">+ Добавить HA-хост</button>
+          <button type="button" class="btn sm" onclick="openHaHostModal(null)">+ Добавить хост</button>
           <button type="button" class="btn primary sm" onclick="openInstModal(null)">+ Добавить инстанс</button>
         </div>
       </div>
@@ -573,8 +581,8 @@ def render_dashboard_page(
         <div class="probe-box">
           <div class="host-port-row">
             <div class="field">
-              <label for="fHost">Хост (IP / URL / alias)</label>
-              <input type="text" id="fHost" name="host" placeholder="192.168.1.105 или ha.local" required oninput="handleHostInput()">
+              <label for="fHaId">Хост</label>
+              <select id="fHaId" name="ha_id" required onchange="clearFieldErrors()">{ha_host_opts}</select>
             </div>
             <div class="field">
               <label for="fPort">Порт</label>
@@ -596,11 +604,6 @@ def render_dashboard_page(
         <div id="instInfoBox" class="info-box">
           <div class="info-title">Информация</div>
           <div class="info-grid" id="instInfoGrid"></div>
-        </div>
-
-        <div class="field" style="margin-bottom:10px;">
-          <label for="fHaId">Площадка Home Assistant</label>
-          <select id="fHaId" name="ha_id">{ha_host_opts}</select>
         </div>
 
         <div class="override-group">
@@ -637,30 +640,35 @@ def render_dashboard_page(
   <div id="haHostModal" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="modal-box">
       <div class="card-head" style="margin-bottom:10px;">
-        <h3>Добавить HA-хост</h3>
+        <h3 id="haHostModalTitle">Добавить хост</h3>
         <button type="button" class="btn sm" onclick="closeHaHostModal()" aria-label="Закрыть">&times;</button>
       </div>
       <form method="post" action="/action">
         <input type="hidden" name="action" value="save_ha_host">
+        <input type="hidden" id="fHaHostId" name="ha_id" value="">
         <div class="field" style="margin-bottom:10px;">
-          <label for="fHaName">Название площадки</label>
-          <input type="text" id="fHaName" name="name" placeholder="Дом / Вилла #1" required>
+          <label for="fHaName">Название хоста</label>
+          <input type="text" id="fHaName" name="name" placeholder="Песочница / Вилла #1" required>
         </div>
         <div class="field" style="margin-bottom:10px;">
-          <label for="fHaUrl">Внутренний URL Home Assistant</label>
-          <input type="text" id="fHaUrl" name="ha_url" placeholder="http://homeassistant.local:8123" required>
+          <label for="fHaInternalHost">Внутренний адрес хоста</label>
+          <input type="text" id="fHaInternalHost" name="internal_host" placeholder="http://host.docker.internal или 192.168.1.50" required>
         </div>
         <div class="field" style="margin-bottom:10px;">
           <label for="fHaBrowserUrl">URL для браузера (опционально)</label>
-          <input type="text" id="fHaBrowserUrl" name="browser_url" placeholder="http://ha.local:8123">
+          <input type="text" id="fHaBrowserUrl" name="browser_url" placeholder="http://localhost:$port">
         </div>
-        <label class="override-chk" style="margin-bottom:12px;">
-          <input type="checkbox" name="auto_discover" value="1" checked>
+        <div class="field" style="margin-bottom:10px;">
+          <label for="fHaUrl">URL Home Assistant (опционально)</label>
+          <input type="text" id="fHaUrl" name="ha_url" placeholder="http://homeassistant.local:8123">
+        </div>
+        <label class="override-chk" id="wrapAutoDiscover" style="margin-bottom:12px;">
+          <input type="checkbox" id="fHaAutoDiscover" name="auto_discover" value="1" checked>
           Сразу найти и предложить инстансы на этом хосте
         </label>
         <div class="inline-row" style="justify-content:flex-end;">
           <button type="button" class="btn" onclick="closeHaHostModal()">Отмена</button>
-          <button type="submit" class="btn primary">Сохранить HA-хост</button>
+          <button type="submit" class="btn primary">Сохранить хост</button>
         </div>
       </form>
     </div>
@@ -710,7 +718,20 @@ def render_dashboard_page(
 
   <script>
     var _isEditMode = false;
-    function openHaHostModal() {{
+    function openHaHostModal(btn) {{
+      var data = null;
+      if (btn && btn.getAttribute) {{
+        try {{ data = JSON.parse(btn.getAttribute('data-host') || 'null'); }} catch (e) {{ data = null; }}
+      }}
+      var isEdit = !!(data && data.ha_id);
+      document.getElementById('haHostModalTitle').textContent = isEdit ? ('Редактировать хост: ' + (data.name || data.ha_id)) : 'Добавить хост';
+      document.getElementById('fHaHostId').value = isEdit ? data.ha_id : '';
+      document.getElementById('fHaName').value = isEdit ? (data.name || '') : '';
+      document.getElementById('fHaInternalHost').value = isEdit ? (data.internal_host || '') : '';
+      document.getElementById('fHaBrowserUrl').value = isEdit ? (data.browser_url || '') : '';
+      document.getElementById('fHaUrl').value = isEdit ? (data.ha_url || '') : '';
+      document.getElementById('fHaAutoDiscover').checked = !isEdit;
+      document.getElementById('wrapAutoDiscover').style.display = isEdit ? 'none' : 'flex';
       document.getElementById('haHostModal').classList.add('open');
     }}
     function closeHaHostModal() {{
@@ -740,73 +761,22 @@ def render_dashboard_page(
     }}
 
     function clearFieldErrors() {{
-      document.getElementById('fHost').classList.remove('invalid');
+      document.getElementById('fHaId').classList.remove('invalid');
       document.getElementById('fPort').classList.remove('invalid');
     }}
 
-    function validateHostAndPortJs(hostVal, portVal, autoPort) {{
-      var h = String(hostVal || '').trim();
+    function validateHostAndPortJs(haIdVal, portVal, autoPort) {{
+      var hid = String(haIdVal || '').trim();
       var p = String(portVal || '').trim();
-      if (!h) return {{ ok: false, field: 'fHost', msg: 'Введите IP, URL или алиас хоста.' }};
-      if (/\\s/.test(h)) return {{ ok: false, field: 'fHost', msg: 'Хост не должен содержать пробелы.' }};
-      if (/[?#\\@]/.test(h)) {{
-        return {{ ok: false, field: 'fHost', msg: 'Хост содержит недопустимые символы.' }};
-      }}
-      for (var i = 0; i < h.length; i++) {{
-        var cc = h.charCodeAt(i);
-        if (cc < 32 || cc > 126) {{
-          return {{ ok: false, field: 'fHost', msg: 'Хост должен содержать только латинские символы, цифры и точки.' }};
-        }}
-      }}
-      var cand = h.indexOf('://') !== -1 ? h : ('http://' + h);
-      var parsed;
-      try {{
-        parsed = new URL(cand);
-      }} catch (e) {{
-        return {{ ok: false, field: 'fHost', msg: 'Некорректный формат адреса хоста.' }};
-      }}
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {{
-        return {{ ok: false, field: 'fHost', msg: 'Поддерживаются только http:// и https://.' }};
-      }}
-      if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {{
-        return {{ ok: false, field: 'fHost', msg: 'Укажите только адрес хоста без пути и параметров.' }};
-      }}
-      var hn = parsed.hostname || '';
-      if (!hn) return {{ ok: false, field: 'fHost', msg: 'Не удалось распознать имя хоста или IP.' }};
-      if (/^[0-9.]+$/.test(hn)) {{
-        var octs = hn.split('.');
-        var validIp = octs.length === 4 && octs.every(function(o) {{
-          return /^\\d{{1,3}}$/.test(o) && Number(o) >= 0 && Number(o) <= 255;
-        }});
-        if (!validIp) return {{ ok: false, field: 'fHost', msg: 'Некорректный IPv4-адрес: ' + hn }};
-      }} else if (!/^\\[.+\\]$/.test(hn)) {{
-        var lblRe = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{{0,61}}[a-zA-Z0-9])?$/;
-        var lbls = hn.split('.');
-        if (hn.length > 253 || !lbls.every(function(l) {{ return lblRe.test(l); }})) {{
-          return {{ ok: false, field: 'fHost', msg: 'Некорректное имя хоста или алиас: ' + hn }};
-        }}
-      }}
+      if (!hid) return {{ ok: false, field: 'fHaId', msg: 'Выберите хост (или сначала создайте его).' }};
       if (p) {{
         if (!/^\\d+$/.test(p) || Number(p) < 1 || Number(p) > 65535) {{
           return {{ ok: false, field: 'fPort', msg: 'Порт должен быть целым числом от 1 до 65535.' }};
         }}
-      }} else if (!autoPort && !parsed.port) {{
+      }} else if (!autoPort) {{
         return {{ ok: false, field: 'fPort', msg: 'Укажите порт (1–65535) или включите галку «Авто».' }};
       }}
       return {{ ok: true }};
-    }}
-
-    function handleHostInput() {{
-      clearFieldErrors();
-      var hEl = document.getElementById('fHost');
-      var val = String(hEl.value || '').trim();
-      var m = val.match(/^([a-zA-Z]+:\\/\\/)?([^:\\/\\s]+):(\\d{{1,5}})(\\/.*)?$/);
-      if (m) {{
-        hEl.value = (m[1] || '') + m[2];
-        document.getElementById('fPort').value = m[3];
-        document.getElementById('fAutoPort').checked = false;
-        syncAutoPortUi();
-      }}
     }}
 
     function syncAutoPortUi() {{
@@ -941,7 +911,12 @@ def render_dashboard_page(
       document.getElementById('fServiceType').value = _isEditMode ? (data.effective_type || data.service_type || 'ac') : '';
 
       var hp = _isEditMode ? splitHostPort(data.internal_url || '') : {{ host: '', port: '' }};
-      document.getElementById('fHost').value = hp.host;
+      var haSel = document.getElementById('fHaId');
+      if (_isEditMode && data.ha_id) {{
+        haSel.value = data.ha_id;
+      }} else if (haSel.options.length > 0) {{
+        haSel.selectedIndex = 0;
+      }}
       document.getElementById('fPort').value = hp.port;
       document.getElementById('fAutoPort').checked = !_isEditMode;
       syncAutoPortUi();
@@ -982,7 +957,7 @@ def render_dashboard_page(
       setProbeStatus('', '');
       document.getElementById('instModal').classList.add('open');
       setTimeout(function() {{
-        document.getElementById('fHost').focus();
+        document.getElementById('fHaId').focus();
       }}, 30);
     }}
 
@@ -992,10 +967,10 @@ def render_dashboard_page(
 
     async function probeInstanceUrl() {{
       clearFieldErrors();
-      var hostVal = (document.getElementById('fHost').value || '').trim();
+      var haIdVal = (document.getElementById('fHaId').value || '').trim();
       var portVal = (document.getElementById('fPort').value || '').trim();
       var autoPort = !!document.getElementById('fAutoPort').checked;
-      var v = validateHostAndPortJs(hostVal, portVal, autoPort);
+      var v = validateHostAndPortJs(haIdVal, portVal, autoPort);
       if (!v.ok) {{
         document.getElementById(v.field).classList.add('invalid');
         document.getElementById(v.field).focus();
@@ -1004,12 +979,12 @@ def render_dashboard_page(
       }}
       var btn = document.getElementById('probeBtn');
       btn.disabled = true;
-      setProbeStatus('info', autoPort ? 'Поиск инстанса на портах 8098 / 8099...' : 'Проверка соединения...');
+      setProbeStatus('info', autoPort ? 'Поиск инстанса на портах fastprobe...' : 'Проверка соединения...');
       try {{
         var resp = await fetch('/api/v1/instances/probe', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ host: hostVal, port: portVal, auto_port: autoPort }})
+          body: JSON.stringify({{ ha_id: haIdVal, port: portVal, auto_port: autoPort }})
         }});
         var data = await resp.json();
         if (!data || !data.ok) {{
@@ -1034,10 +1009,10 @@ def render_dashboard_page(
 
     document.getElementById('instSaveForm').addEventListener('submit', function(ev) {{
       clearFieldErrors();
-      var hostVal = (document.getElementById('fHost').value || '').trim();
+      var haIdVal = (document.getElementById('fHaId').value || '').trim();
       var portVal = (document.getElementById('fPort').value || '').trim();
       var autoPort = !!document.getElementById('fAutoPort').checked;
-      var v = validateHostAndPortJs(hostVal, portVal, autoPort);
+      var v = validateHostAndPortJs(haIdVal, portVal, autoPort);
       if (!v.ok) {{
         ev.preventDefault();
         document.getElementById(v.field).classList.add('invalid');
@@ -1186,4 +1161,4 @@ def render_dashboard_page(
 </body>
 </html>
 """
-# BUILD_END: bld-20261228T1648Z-8a3f2d1c | src/web_ui.py | add host-level instance discovery and bulk attach modal
+# BUILD_END: bld-20261228T1712Z-6f3b8d2e | src/web_ui.py | host-only select in instance modal, host edit/delete, and inherited browser_url
