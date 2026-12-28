@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261227T1529Z-845399cd | src/runner.py
+# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/runner.py
 import json
 import signal
 import threading
@@ -9,7 +9,7 @@ from typing import Any
 
 from cloner import apply_clone, preview_clone
 from config import APP_VERSION, DEFAULT_POLL_INTERVAL_SEC, SUPERADMIN_DB_PATH, SUPERADMIN_HOST, SUPERADMIN_PORT
-from poller import normalize_instance_url, poll_all_instances, poll_instance, probe_instance_auto, suggest_instance_id, validate_host_port
+from poller import normalize_instance_url, pair_instance_controller, poll_all_instances, poll_instance, probe_instance_auto, request_instance_handoff, suggest_instance_id, validate_host_port
 from storage import SuperadminStore
 from web_ui import render_dashboard_page
 
@@ -95,6 +95,7 @@ def dispatch_http_request(
             host=host_val,
             port=port_val,
             auto_port=auto_port,
+            probe_ports=store.get_probe_ports(),
             existing_ids=existing_ids,
         )
         return _json_response(res, status_code=200)
@@ -113,16 +114,34 @@ def dispatch_http_request(
         src = store.get_instance(str(payload.get("source_id") or ""))
         tgt = store.get_instance(str(payload.get("target_id") or ""))
         if payload.get("preview"):
-            res = preview_clone(src, tgt)
+            res = preview_clone(src, tgt, store=store)
             return _json_response(res, status_code=200 if res.get("ok") else 400)
         res = apply_clone(store, src, tgt)
         return _json_response(res, status_code=200 if res.get("ok") else 400)
 
+    if clean_path == "/handoff" and m == "GET":
+        iid = str(q.get("instance_id") or "").strip()
+        inst = store.get_instance(iid)
+        if not inst:
+            return _redirect("/?lvl=err&msg=" + urllib.parse.quote(f"Инстанс '{iid}' не найден."))
+        res = request_instance_handoff(store, inst)
+        if not res.get("ok"):
+            return _redirect("/?lvl=err&msg=" + urllib.parse.quote(str(res.get("error") or "Ошибка handoff")))
+        return {
+            "statusCode": 302,
+            "headers": {"Location": str(res["redirect_url"]), "Content-Type": "text/plain; charset=utf-8"},
+            "body": "",
+        }
+
     if clean_path == "/" and m == "GET":
         edit_id = str(q.get("edit_id") or "").strip()
         edit_inst = store.get_instance(edit_id) if edit_id else None
+        tab = str(q.get("tab") or "main").strip().lower()
+        if tab not in ("main", "settings", "system"):
+            tab = "main"
         page = render_dashboard_page(
             store,
+            active_tab=tab,
             flash_msg=str(q.get("msg") or ""),
             flash_level=str(q.get("lvl") or "ok"),
             edit_inst=edit_inst,
@@ -134,6 +153,9 @@ def dispatch_http_request(
         act = str(form.get("action") or "").strip()
         msg = ""
         lvl = "ok"
+        redir_tab = str(form.get("tab") or "main").strip().lower()
+        if redir_tab not in ("main", "settings", "system"):
+            redir_tab = "main"
 
         if act == "poll_all":
             res = poll_all_instances(store)
@@ -145,7 +167,7 @@ def dispatch_http_request(
             if not inst:
                 msg, lvl = f"Инстанс '{iid}' не найден.", "err"
             else:
-                snap = poll_instance(inst)
+                snap = poll_instance(inst, store=store)
                 store.save_poll_snapshot(snap)
                 msg = f"Инстанс {iid} опрошен ({snap.get('health_state')})."
                 if not snap.get("online"):
@@ -200,6 +222,7 @@ def dispatch_http_request(
                         host=host_in or (f"{parsed_int.scheme}://{parsed_int.hostname}" if parsed_int.hostname else ""),
                         port=port_in,
                         auto_port=auto_port_in and not port_in,
+                        probe_ports=store.get_probe_ports(),
                         existing_ids=existing_ids,
                     )
                     if pdata.get("ok"):
@@ -223,6 +246,7 @@ def dispatch_http_request(
                     stype = "ac"
 
                 enabled_val = True if "enabled" not in form and not str(form.get("instance_id") or "").strip() else str(form.get("enabled") or "") in ("1", "true", "on")
+                ha_id_val = str(form.get("ha_id") or "").strip()
                 saved = store.upsert_instance(
                     instance_id=iid,
                     display_name=dname or iid,
@@ -230,9 +254,13 @@ def dispatch_http_request(
                     internal_url=int_url,
                     external_url=ext_url,
                     enabled=enabled_val,
+                    ha_id=ha_id_val,
+                    instance_uuid=str(pdata.get("instance_uuid") or "") if (need_probe and pdata.get("ok")) else None,
+                    host_id=str(pdata.get("host_id") or "") if (need_probe and pdata.get("ok")) else None,
+                    runtime_mode=str(pdata.get("runtime_mode") or "") if (need_probe and pdata.get("ok")) else None,
                 )
                 if saved.get("enabled"):
-                    snap = poll_instance(saved)
+                    snap = poll_instance(saved, store=store)
                     store.save_poll_snapshot(snap)
                     status_lbl = "в сети" if snap.get("online") else "недоступен"
                     msg = f"Инстанс '{saved['instance_id']}' сохранён и опрошен ({status_lbl})."
@@ -271,10 +299,80 @@ def dispatch_http_request(
                 msg = str(res.get("summary") or "Настройки перенесены.")
             else:
                 msg, lvl = str(res.get("error") or "Ошибка переноса."), "err"
+        elif act == "save_probe_ports":
+            redir_tab = "settings"
+            try:
+                ports = store.set_probe_ports(form.get("probe_ports"))
+                msg = f"Порты fastprobe сохранены: {', '.join(str(p) for p in ports)}."
+            except ValueError as exc:
+                msg, lvl = str(exc), "err"
+        elif act == "rotate_key":
+            redir_tab = "system"
+            kp = store.rotate_controller_key()
+            msg = f"Выпущен новый ключ контроллера: {kp['kid']}."
+        elif act == "save_system_cidrs":
+            redir_tab = "system"
+            del_cidr = str(form.get("del_cidr") or "").strip()
+            raw_en = form.get("cidr_enabled")
+            if isinstance(raw_en, list):
+                enabled_set = {str(x).strip() for x in raw_en}
+            elif raw_en:
+                enabled_set = {str(raw_en).strip()}
+            else:
+                enabled_set = set()
+            cur_cidrs = store.get_controller_cidrs()
+            updated = []
+            for it in cur_cidrs:
+                c_str = str(it.get("cidr") or "").strip()
+                if not c_str or (del_cidr and c_str == del_cidr):
+                    continue
+                updated.append({"cidr": c_str, "enabled": c_str in enabled_set})
+            new_c = str(form.get("new_cidr") or "").strip()
+            if new_c:
+                import ipaddress
+                try:
+                    norm = str(ipaddress.ip_network(new_c, strict=False))
+                    if not any(x["cidr"] == norm for x in updated):
+                        updated.append({"cidr": norm, "enabled": True})
+                except ValueError:
+                    msg, lvl = f"Некорректный CIDR: {new_c}", "err"
+                    qs = urllib.parse.urlencode({"tab": redir_tab, "msg": msg, "lvl": lvl})
+                    return _redirect(f"/?{qs}")
+            store.set_controller_cidrs(updated)
+            msg = "Список доверенных сетей обновлён."
+        elif act == "pair_instance":
+            iid = str(form.get("instance_id") or "").strip()
+            inst = store.get_instance(iid)
+            if not inst:
+                msg, lvl = f"Инстанс '{iid}' не найден.", "err"
+            else:
+                p_res = pair_instance_controller(store, inst, str(form.get("pair_code") or ""))
+                if p_res.get("ok"):
+                    msg = f"Инстанс '{iid}' привязан к ключу {p_res.get('kid')}."
+                else:
+                    msg, lvl = str(p_res.get("error") or "Ошибка привязки."), "err"
+        elif act == "save_ha_host":
+            try:
+                ha_id = str(form.get("ha_id") or "").strip() or suggest_instance_id(str(form.get("ha_url") or ""), display_name=str(form.get("name") or ""), service_type="ha")
+                saved_ha = store.upsert_ha_host(
+                    ha_id=ha_id,
+                    name=str(form.get("name") or ha_id).strip(),
+                    ha_url=str(form.get("ha_url") or "").strip(),
+                    browser_url=str(form.get("browser_url") or "").strip(),
+                )
+                msg = f"HA-хост '{saved_ha['ha_id']}' сохранён."
+            except Exception as exc:
+                msg, lvl = f"Ошибка сохранения HA-хоста: {exc}", "err"
+        elif act == "delete_ha_host":
+            ha_id = str(form.get("ha_id") or "").strip()
+            if store.delete_ha_host(ha_id):
+                msg = f"HA-хост '{ha_id}' удалён."
+            else:
+                msg, lvl = f"HA-хост '{ha_id}' не найден.", "err"
         else:
             msg, lvl = "Неизвестное действие.", "warn"
 
-        qs = urllib.parse.urlencode({"msg": msg, "lvl": lvl})
+        qs = urllib.parse.urlencode({"tab": redir_tab, "msg": msg, "lvl": lvl})
         return _redirect(f"/?{qs}")
 
     return _json_response({"ok": False, "error": "not_found"}, status_code=404)
@@ -379,4 +477,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261227T1529Z-845399cd | src/runner.py | validate host/port on probe and save_instance without losing custom ports
+# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/runner.py | add /handoff route, Settings/System tab actions, ha_hosts CRUD, and controller pairing

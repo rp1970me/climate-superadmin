@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261227T1529Z-845399cd | tests/test_superadmin.py
+# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -473,6 +473,123 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertIn("grid-template-columns: minmax(0, 1fr) auto;", r_ui["body"])
         self.assertIn("validateHostAndPortJs", r_ui["body"])
 
+
+    def test_v030_stage2_settings_system_keys_cidrs_ha_hosts_and_handoff(self) -> None:
+        import base64
+        import urllib.parse
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        self.assertEqual(self.store.get_probe_ports(), [8098, 8099])
+        r_set = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "settings"})
+        self.assertEqual(r_set["statusCode"], 200)
+        self.assertIn("Порты для fastprobe", r_set["body"])
+
+        r_save_p = runner.dispatch_http_request(
+            self.store,
+            "POST",
+            "/action",
+            body_text=urllib.parse.urlencode({"action": "save_probe_ports", "probe_ports": "8098, 18098"}),
+        )
+        self.assertEqual(r_save_p["statusCode"], 303)
+        self.assertEqual(self.store.get_probe_ports(), [8098, 18098])
+
+        probed_urls = []
+        def _fake_probe(url, **_kw):
+            probed_urls.append(url)
+            if url.endswith(":18098"):
+                return {"ok": True, "internal_url": url, "port": 18098, "service_type": "ac", "suggested_id": "ic-1", "display_name": "IC"}
+            return {"ok": False, "internal_url": url}
+
+        with mock.patch.object(poller, "probe_instance", side_effect=_fake_probe):
+            res_p = runner.dispatch_http_request(
+                self.store,
+                "POST",
+                "/api/v1/instances/probe",
+                body_text=json.dumps({"host": "smart-ic-1", "auto_port": True}),
+            )
+        self.assertEqual(res_p["statusCode"], 200)
+        self.assertEqual(probed_urls, ["http://smart-ic-1:8098", "http://smart-ic-1:18098"])
+
+        cidrs0 = self.store.get_controller_cidrs()
+        self.assertEqual(cidrs0, [{"cidr": "192.168.1.0/24", "enabled": False}])
+        k1 = self.store.get_active_controller_key()
+
+        r_sys = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "system"})
+        self.assertEqual(r_sys["statusCode"], 200)
+        self.assertIn(k1["kid"], r_sys["body"])
+        self.assertIn("192.168.1.0/24", r_sys["body"])
+
+        runner.dispatch_http_request(self.store, "POST", "/action", body_text="action=rotate_key")
+        k2 = self.store.get_active_controller_key()
+        self.assertNotEqual(k1["kid"], k2["kid"])
+
+        runner.dispatch_http_request(
+            self.store,
+            "POST",
+            "/action",
+            body_text=urllib.parse.urlencode({"action": "save_system_cidrs", "new_cidr": "172.18.0.0/16"}),
+        )
+        cidrs1 = self.store.get_controller_cidrs()
+        self.assertEqual(
+            cidrs1,
+            [
+                {"cidr": "192.168.1.0/24", "enabled": False},
+                {"cidr": "172.18.0.0/16", "enabled": True},
+            ],
+        )
+
+        runner.dispatch_http_request(
+            self.store,
+            "POST",
+            "/action",
+            body_text=urllib.parse.urlencode({"action": "save_ha_host", "ha_id": "ha-1", "name": "Villa", "ha_url": "http://ha-1:8123"}),
+        )
+        self.assertEqual(len(self.store.list_ha_hosts()), 1)
+        self.store.upsert_instance(
+            instance_id="ic-1",
+            display_name="IC",
+            service_type="ac",
+            internal_url="http://smart-ic-1:8098",
+            external_url="http://smart-ic-1:18098",
+            ha_id="ha-1",
+        )
+        self.assertEqual(self.store.get_instance("ic-1")["ha_id"], "ha-1")
+
+        def _fake_http(url, *, method="GET", body_text=None, headers=None, timeout=8.0):
+            if url.endswith("/api/v1/auth/pair"):
+                p_obj = json.loads(body_text)
+                self.assertEqual(p_obj["code"], "654321")
+                self.assertEqual(p_obj["kid"], k2["kid"])
+                return 200, {"ok": True, "instance_uuid": "uuid-ic-1", "host_id": "host-1", "runtime_mode": "ha_addon"}, "{}", ""
+            if url.endswith("/api/v1/auth/handoff"):
+                auth = (headers or {}).get("Authorization", "")
+                self.assertTrue(auth.startswith("Bearer "))
+                tok = auth[7:]
+                h_b64, p_b64, s_b64 = tok.split(".")
+                pub_raw = base64.urlsafe_b64decode(k2["pubkey_b64"] + "=" * (-len(k2["pubkey_b64"]) % 4))
+                sig_raw = base64.urlsafe_b64decode(s_b64 + "=" * (-len(s_b64) % 4))
+                Ed25519PublicKey.from_public_bytes(pub_raw).verify(sig_raw, f"{h_b64}.{p_b64}".encode("ascii"))
+                return 200, {"ok": True, "ticket": "tkt-xyz", "ttl_sec": 30}, "{}", ""
+            return 404, None, "", "not found"
+
+        with mock.patch.object(poller, "http_json_request", side_effect=_fake_http):
+            r_pair = runner.dispatch_http_request(
+                self.store,
+                "POST",
+                "/action",
+                body_text=urllib.parse.urlencode({"action": "pair_instance", "instance_id": "ic-1", "pair_code": "654321"}),
+            )
+            self.assertEqual(r_pair["statusCode"], 303)
+            self.assertEqual(self.store.get_instance("ic-1")["trusted_kid"], k2["kid"])
+
+            r_ho = runner.dispatch_http_request(self.store, "GET", "/handoff", query_params={"instance_id": "ic-1"})
+            self.assertEqual(r_ho["statusCode"], 302)
+            self.assertEqual(r_ho["headers"]["Location"], "http://smart-ic-1:18098/auth/handoff?ticket=tkt-xyz")
+
+        runner.dispatch_http_request(self.store, "POST", "/action", body_text="action=delete_ha_host&ha_id=ha-1")
+        self.assertEqual(self.store.get_instance("ic-1")["ha_id"], "")
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261227T1529Z-845399cd | tests/test_superadmin.py | add v0.2.5 tests for port preservation, host/port validator and modal layout
+# BUILD_END: bld-20261228T0825Z-7d9e3a1b | tests/test_superadmin.py | add v0.3.0 tests for Settings fastprobe, System Ed25519/CIDRs, ha_hosts, and handoff

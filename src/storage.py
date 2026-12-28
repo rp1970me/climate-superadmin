@@ -1,7 +1,10 @@
-# FILE_BUILD: bld-20261227T1022Z-5c8e1a4d | src/storage.py
+# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/storage.py
+import ipaddress
 import json
 import sqlite3
 import threading
+
+from crypto_keys import generate_ed25519_keypair
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -106,6 +109,51 @@ class SuperadminStore:
                 )
                 """
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ha_hosts (
+                    ha_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL DEFAULT '',
+                    ha_url TEXT NOT NULL,
+                    browser_url TEXT NOT NULL DEFAULT '',
+                    ha_ok INTEGER,
+                    supervisor_ok INTEGER,
+                    oauth_refresh_token_enc TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS controller_keys (
+                    kid TEXT PRIMARY KEY,
+                    privkey_b64 TEXT NOT NULL,
+                    pubkey_b64 TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            inst_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(instances)").fetchall()}
+            for col_name, col_def in (
+                ("ha_id", "TEXT NOT NULL DEFAULT ''"),
+                ("instance_uuid", "TEXT NOT NULL DEFAULT ''"),
+                ("host_id", "TEXT NOT NULL DEFAULT ''"),
+                ("runtime_mode", "TEXT NOT NULL DEFAULT ''"),
+                ("trusted_kid", "TEXT NOT NULL DEFAULT ''"),
+                ("paired_at", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in inst_cols:
+                    self._conn.execute(f"ALTER TABLE instances ADD COLUMN {col_name} {col_def}")
+            snap_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(poll_snapshots)").fetchall()}
+            for col_name, col_def in (
+                ("instance_uuid", "TEXT NOT NULL DEFAULT ''"),
+                ("host_id", "TEXT NOT NULL DEFAULT ''"),
+                ("runtime_mode", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in snap_cols:
+                    self._conn.execute(f"ALTER TABLE poll_snapshots ADD COLUMN {col_name} {col_def}")
 
     def close(self) -> None:
         with self._lock:
@@ -212,6 +260,12 @@ class SuperadminStore:
         external_url: str = "",
         enabled: bool = True,
         sort_order: int = 100,
+        ha_id: str | None = None,
+        instance_uuid: str | None = None,
+        host_id: str | None = None,
+        runtime_mode: str | None = None,
+        trusted_kid: str | None = None,
+        paired_at: str | None = None,
     ) -> dict[str, Any]:
         iid = str(instance_id or "").strip()
         i_url = str(internal_url or "").strip().rstrip("/")
@@ -226,16 +280,29 @@ class SuperadminStore:
         dname = str(display_name or iid).strip() or iid
         now = _utc_iso()
         with self._lock, self._conn:
-            cur = self._conn.execute("SELECT created_at FROM instances WHERE instance_id=?", (iid,)).fetchone()
+            cur = self._conn.execute(
+                "SELECT created_at, ha_id, instance_uuid, host_id, runtime_mode, trusted_kid, paired_at FROM instances WHERE instance_id=?",
+                (iid,),
+            ).fetchone()
             created_at = str(cur["created_at"]) if cur else now
+            eff_ha_id = str(cur["ha_id"] or "") if (ha_id is None and cur) else str(ha_id or "").strip()
+            eff_uuid = str(cur["instance_uuid"] or "") if (instance_uuid is None and cur) else str(instance_uuid or "").strip()
+            eff_host = str(cur["host_id"] or "") if (host_id is None and cur) else str(host_id or "").strip()
+            eff_rt = str(cur["runtime_mode"] or "") if (runtime_mode is None and cur) else str(runtime_mode or "").strip()
+            eff_kid = str(cur["trusted_kid"] or "") if (trusted_kid is None and cur) else str(trusted_kid or "").strip()
+            eff_paired = str(cur["paired_at"] or "") if (paired_at is None and cur) else str(paired_at or "").strip()
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO instances(
                     instance_id, display_name, service_type, internal_url, external_url,
-                    enabled, sort_order, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    enabled, sort_order, created_at, updated_at,
+                    ha_id, instance_uuid, host_id, runtime_mode, trusted_kid, paired_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (iid, dname, stype, i_url, e_url, 1 if enabled else 0, int(sort_order), created_at, now),
+                (
+                    iid, dname, stype, i_url, e_url, 1 if enabled else 0, int(sort_order), created_at, now,
+                    eff_ha_id, eff_uuid, eff_host, eff_rt, eff_kid, eff_paired,
+                ),
             )
         return self.get_instance(iid) or {}
 
@@ -261,8 +328,9 @@ class SuperadminStore:
                     instance_id, online, http_status, error_text, version,
                     instance_name, ha_location_name, service_type, appliance_type, uptime_sec,
                     sandbox, db_ok, ha_ok, rooms_count, last_cron_at, last_cron_ok,
-                    health_state, health_reason, raw_json, polled_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    health_state, health_reason, raw_json, polled_at,
+                    instance_uuid, host_id, runtime_mode
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     iid,
@@ -285,6 +353,9 @@ class SuperadminStore:
                     str(snap.get("health_reason") or ""),
                     json.dumps(snap.get("raw") or {}, ensure_ascii=False),
                     str(snap.get("polled_at") or _utc_iso()),
+                    str(snap.get("instance_uuid") or ""),
+                    str(snap.get("host_id") or ""),
+                    str(snap.get("runtime_mode") or ""),
                 ),
             )
 
@@ -332,4 +403,170 @@ class SuperadminStore:
                 (max(1, min(100, int(limit))),),
             ).fetchall()
             return [dict(r) for r in rows]
-# BUILD_END: bld-20261227T1022Z-5c8e1a4d | src/storage.py | support appliance_type, uptime_sec, and extended service_type normalization
+
+    def get_probe_ports(self) -> list[int]:
+        raw = self.get_setting("fastprobe_ports", "")
+        if not raw.strip():
+            return [8098, 8099]
+        out: list[int] = []
+        for part in raw.replace(";", ",").split(","):
+            s = part.strip()
+            if not s:
+                continue
+            try:
+                p = int(s)
+                if 1 <= p <= 65535 and p not in out:
+                    out.append(p)
+            except ValueError:
+                continue
+        return out or [8098, 8099]
+
+    def set_probe_ports(self, raw: Any) -> list[int]:
+        if isinstance(raw, (list, tuple)):
+            parts = [str(x).strip() for x in raw]
+        else:
+            parts = [p.strip() for p in str(raw or "").replace(";", ",").replace("\n", ",").split(",")]
+        out: list[int] = []
+        for s in parts:
+            if not s:
+                continue
+            try:
+                p = int(s)
+            except ValueError as exc:
+                raise ValueError(f"Некорректный порт: {s}") from exc
+            if p < 1 or p > 65535:
+                raise ValueError(f"Порт вне диапазона 1-65535: {p}")
+            if p not in out:
+                out.append(p)
+        if not out:
+            raise ValueError("Укажите хотя бы один порт для fastprobe.")
+        self.set_setting("fastprobe_ports", ",".join(str(p) for p in out))
+        return out
+
+    def get_controller_cidrs(self) -> list[dict[str, Any]]:
+        raw = self.get_setting("controller_cidrs_json", "")
+        if not raw.strip():
+            return [{"cidr": "192.168.1.0/24", "enabled": False}]
+        try:
+            items = json.loads(raw)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            items = []
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                continue
+            c_raw = str(it.get("cidr") or "").strip()
+            if not c_raw:
+                continue
+            try:
+                norm = str(ipaddress.ip_network(c_raw, strict=False))
+            except ValueError:
+                continue
+            if norm in seen:
+                continue
+            seen.add(norm)
+            out.append({"cidr": norm, "enabled": bool(it.get("enabled", False))})
+        if not out:
+            return [{"cidr": "192.168.1.0/24", "enabled": False}]
+        return out
+
+    def set_controller_cidrs(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for it in entries:
+            c_raw = str(it.get("cidr") or "").strip()
+            if not c_raw:
+                continue
+            norm = str(ipaddress.ip_network(c_raw, strict=False))
+            if norm in seen:
+                continue
+            seen.add(norm)
+            out.append({"cidr": norm, "enabled": bool(it.get("enabled", False))})
+        self.set_setting("controller_cidrs_json", json.dumps(out, ensure_ascii=False))
+        return out
+
+    def get_active_controller_key(self) -> dict[str, str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT kid, privkey_b64, pubkey_b64, created_at FROM controller_keys WHERE active = 1 ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+            if row:
+                return dict(row)
+        return self.rotate_controller_key()
+
+    def rotate_controller_key(self) -> dict[str, str]:
+        kp = generate_ed25519_keypair()
+        now = _utc_iso()
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE controller_keys SET active = 0 WHERE active = 1")
+            self._conn.execute(
+                "INSERT INTO controller_keys (kid, privkey_b64, pubkey_b64, active, created_at) VALUES (?, ?, ?, 1, ?)",
+                (kp["kid"], kp["privkey_b64"], kp["pubkey_b64"], now),
+            )
+        return {"kid": kp["kid"], "privkey_b64": kp["privkey_b64"], "pubkey_b64": kp["pubkey_b64"], "created_at": now}
+
+    def list_ha_hosts(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM ha_hosts ORDER BY name ASC, ha_id ASC").fetchall()
+            return [dict(r) for r in rows]
+
+    def get_ha_host(self, ha_id: str) -> dict[str, Any] | None:
+        clean = str(ha_id or "").strip()
+        if not clean:
+            return None
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM ha_hosts WHERE ha_id = ?", (clean,)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_ha_host(
+        self,
+        *,
+        ha_id: str,
+        name: str,
+        ha_url: str,
+        browser_url: str = "",
+        ha_ok: bool | None = None,
+        supervisor_ok: bool | None = None,
+    ) -> dict[str, Any]:
+        clean_id = str(ha_id or "").strip()
+        clean_url = str(ha_url or "").strip().rstrip("/")
+        if not clean_id:
+            raise ValueError("ha_id обязателен")
+        if not clean_url or not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+            raise ValueError("ha_url должен начинаться с http:// или https://")
+        b_url = str(browser_url or "").strip().rstrip("/")
+        now = _utc_iso()
+        with self._lock, self._conn:
+            cur = self._conn.execute("SELECT created_at, oauth_refresh_token_enc FROM ha_hosts WHERE ha_id = ?", (clean_id,)).fetchone()
+            created_at = str(cur["created_at"]) if cur else now
+            tok_enc = str(cur["oauth_refresh_token_enc"] or "") if cur else ""
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO ha_hosts (
+                    ha_id, name, ha_url, browser_url, ha_ok, supervisor_ok, oauth_refresh_token_enc, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_id,
+                    str(name or clean_id).strip() or clean_id,
+                    clean_url,
+                    b_url,
+                    None if ha_ok is None else (1 if ha_ok else 0),
+                    None if supervisor_ok is None else (1 if supervisor_ok else 0),
+                    tok_enc,
+                    created_at,
+                    now,
+                ),
+            )
+        return self.get_ha_host(clean_id) or {}
+
+    def delete_ha_host(self, ha_id: str) -> bool:
+        clean = str(ha_id or "").strip()
+        if not clean:
+            return False
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM ha_hosts WHERE ha_id = ?", (clean,))
+            self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
+            return cur.rowcount > 0
+# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/storage.py | add ha_hosts, controller_keys, probe_ports, controller CIDRs, and instance Stage 2 fields

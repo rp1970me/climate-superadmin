@@ -1,6 +1,7 @@
-# FILE_BUILD: bld-20261227T1529Z-845399cd | src/web_ui.py
+# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/web_ui.py
 import html
 import json
+import urllib.parse
 from datetime import datetime, timezone
 from typing import Any
 
@@ -102,6 +103,13 @@ def _health_badge(state: Any, reason: str = "") -> str:
     return f'<span class="badge {cls}"{title_attr}>{lbl}</span>{reason_html}'
 
 
+_ICON_KEY = (
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path></svg>'
+)
+
+
 def _inst_to_modal_dict(inst: dict[str, Any]) -> dict[str, Any]:
     return {
         "instance_id": str(inst.get("instance_id") or ""),
@@ -118,12 +126,18 @@ def _inst_to_modal_dict(inst: dict[str, Any]) -> dict[str, Any]:
         "sandbox": inst.get("sandbox"),
         "ha_ok": inst.get("ha_ok"),
         "online": bool(inst.get("online")),
+        "ha_id": str(inst.get("ha_id") or ""),
+        "instance_uuid": str(inst.get("instance_uuid") or ""),
+        "host_id": str(inst.get("host_id") or ""),
+        "runtime_mode": str(inst.get("runtime_mode") or ""),
+        "trusted_kid": str(inst.get("trusted_kid") or ""),
     }
 
 
 def render_dashboard_page(
     store: SuperadminStore,
     *,
+    active_tab: str = "main",
     flash_msg: str = "",
     flash_level: str = "ok",
     clone_preview: dict[str, Any] | None = None,
@@ -132,8 +146,13 @@ def render_dashboard_page(
     edit_inst: dict[str, Any] | None = None,
 ) -> str:
     instances = store.list_instances_with_snapshots()
+    ha_hosts = store.list_ha_hosts()
     poll_sec = store.get_poll_interval_sec()
+    probe_ports = store.get_probe_ports()
+    probe_ports_str = ", ".join(str(p) for p in probe_ports)
     history = store.list_clone_history(limit=10)
+    active_key = store.get_active_controller_key()
+    cidrs = store.get_controller_cidrs()
 
     flash_html = (
         f'<div class="alert {html.escape(flash_level, quote=True)}">{html.escape(flash_msg)}</div>'
@@ -170,8 +189,15 @@ def render_dashboard_page(
             if disabled:
                 meta_parts.append("отключён")
 
+            trusted_kid = str(inst.get("trusted_kid") or "").strip()
+            open_href = f"/handoff?instance_id={urllib.parse.quote(iid)}" if trusted_kid else ext_url
+            pair_badge = (
+                f' <span class="badge on" title="Привязан ключом {html.escape(trusted_kid, quote=True)}">Ed25519</span>'
+                if trusted_kid
+                else ""
+            )
             name_cell = (
-                f'<div class="inst-title"><a href="{html.escape(ext_url, quote=True)}" target="_blank" rel="noopener">{html.escape(eff_name)}</a></div>'
+                f'<div class="inst-title"><a href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener">{html.escape(eff_name)}</a>{pair_badge}</div>'
                 f'<div class="sub-meta">{" · ".join(meta_parts)}</div>'
                 f'<div class="sub-meta" style="opacity:0.75;">{html.escape(int_url)}</div>'
             )
@@ -181,7 +207,8 @@ def render_dashboard_page(
 
             actions_cell = (
                 f'<div class="row-actions">'
-                f'<a class="btn sm icon-btn" href="{html.escape(ext_url, quote=True)}" target="_blank" rel="noopener" title="Открыть" aria-label="Открыть">{_ICON_OPEN}</a>'
+                f'<a class="btn sm icon-btn" href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener" title="Открыть" aria-label="Открыть">{_ICON_OPEN}</a>'
+                f'<button type="button" class="btn sm icon-btn" onclick="openPairModal({html.escape(json.dumps(iid, ensure_ascii=False), quote=True)}, {html.escape(json.dumps(eff_name, ensure_ascii=False), quote=True)})" title="Привязать контроллер" aria-label="Привязать контроллер">{_ICON_KEY}</button>'
                 f'<form method="post" action="/action" style="margin:0;">'
                 f'<input type="hidden" name="action" value="poll_one">'
                 f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
@@ -258,6 +285,147 @@ def render_dashboard_page(
         hist_html = f'<div style="margin-top:14px;"><div class="sub-meta" style="margin-bottom:6px;"><b>Последние переносы:</b></div>{items_h}</div>'
 
     init_edit_json = json.dumps(_inst_to_modal_dict(edit_inst), ensure_ascii=False) if edit_inst else "null"
+    ha_host_opts = '<option value="">Автономный Docker (без HA-хоста)</option>' + "".join(
+        f'<option value="{html.escape(str(h["ha_id"]), quote=True)}">{html.escape(str(h.get("name") or h["ha_id"]))} ({html.escape(str(h["ha_url"]))})</option>'
+        for h in ha_hosts
+    )
+    ha_hosts_rows = "".join(
+        f"""<tr>
+          <td><strong>{html.escape(str(h.get("name") or h["ha_id"]))}</strong> <div class="sub-meta"><code>{html.escape(str(h["ha_id"]))}</code></div></td>
+          <td class="mono">{html.escape(str(h.get("ha_url") or ""))}</td>
+          <td class="mono">{html.escape(str(h.get("browser_url") or "—"))}</td>
+          <td>
+            <form method="post" action="/action" style="margin:0;" onsubmit="return confirm('Удалить HA-хост?');">
+              <input type="hidden" name="action" value="delete_ha_host">
+              <input type="hidden" name="ha_id" value="{html.escape(str(h["ha_id"]), quote=True)}">
+              <button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить HA-хост" aria-label="Удалить HA-хост">{_ICON_DELETE}</button>
+            </form>
+          </td>
+        </tr>"""
+        for h in ha_hosts
+    )
+    ha_hosts_card = ""
+    if ha_hosts:
+        ha_hosts_card = f"""
+    <div class="card">
+      <div class="card-head">
+        <h2>HA-хосты ({len(ha_hosts)})</h2>
+      </div>
+      <table>
+        <thead><tr><th>Название</th><th>HA URL</th><th>Browser URL</th><th>Действия</th></tr></thead>
+        <tbody>{ha_hosts_rows}</tbody>
+      </table>
+    </div>
+    """
+
+    cidr_rows_html = "".join(
+        f"""<div class="inline-row" style="gap:10px;margin-bottom:6px;">
+          <label class="auto-chk" style="min-width:190px;">
+            <input type="checkbox" name="cidr_enabled" value="{html.escape(str(c['cidr']), quote=True)}" {"checked" if c.get("enabled") else ""}>
+            <code>{html.escape(str(c['cidr']))}</code>
+          </label>
+          <button type="submit" name="del_cidr" value="{html.escape(str(c['cidr']), quote=True)}" class="btn sm">Удалить</button>
+        </div>"""
+        for c in cidrs
+    )
+
+    main_tab_html = f"""
+    {ha_hosts_card}
+    <div class="card">
+      <div class="card-head">
+        <h2>Инстансы ({len(instances)})</h2>
+        <div class="inline-row">
+          <span class="sub-meta">Автоопрос каждые <b>{poll_sec}</b> с</span>
+          <button type="button" class="btn sm" onclick="openHaHostModal()">+ Добавить HA-хост</button>
+          <button type="button" class="btn primary sm" onclick="openInstModal(null)">+ Добавить инстанс</button>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Инстанс</th>
+            <th>Тип</th>
+            <th>Режим</th>
+            <th>Home Assistant</th>
+            <th>Health state</th>
+            <th>Опрошен</th>
+            <th>Действия</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows_html}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>Перенос настроек с инстанса на инстанс (целиком)</h3>
+      </div>
+      <form method="post" action="/action" class="inline-row">
+        <input type="hidden" name="action" value="clone_preview">
+        <label class="sub-meta">Источник:</label>
+        <select name="source_id" required>{src_opts}</select>
+        <label class="sub-meta">Цель:</label>
+        <select name="target_id" required>{tgt_opts}</select>
+        <button type="submit" class="btn primary">Предпросмотр переноса</button>
+      </form>
+      {preview_html}
+      {hist_html}
+    </div>
+    """
+
+    settings_tab_html = f"""
+    <div class="card">
+      <div class="card-head">
+        <h2>Настройки fastprobe</h2>
+      </div>
+      <form method="post" action="/action" class="inline-row" style="gap:10px;flex-wrap:wrap;">
+        <input type="hidden" name="action" value="save_probe_ports">
+        <input type="hidden" name="tab" value="settings">
+        <label class="sub-meta" for="fProbePorts">Порты для fastprobe (через запятую):</label>
+        <input id="fProbePorts" type="text" name="probe_ports" value="{html.escape(probe_ports_str, quote=True)}" placeholder="8098, 8099" style="min-width:220px;">
+        <button type="submit" class="btn primary">Сохранить</button>
+      </form>
+      <p class="sub-meta" style="margin-top:8px;">Используются при добавлении инстанса со включённым чекбоксом «Авто» (по умолчанию: <code>8098, 8099</code>).</p>
+    </div>
+    """
+
+    system_tab_html = f"""
+    <div class="card">
+      <div class="card-head">
+        <h2>Ключ контроллера (Ed25519)</h2>
+        <form method="post" action="/action" style="margin:0;" onsubmit="return confirm('Выпустить новый ключ? Привязанные инстансы потребуют повторной привязки новым ключом.');">
+          <input type="hidden" name="action" value="rotate_key">
+          <input type="hidden" name="tab" value="system">
+          <button type="submit" class="btn">Выпустить новый ключ (ротация)</button>
+        </form>
+      </div>
+      <div class="sub-meta" style="line-height:1.6;">
+        <div>Активный <code>kid</code>: <strong><code>{html.escape(str(active_key.get("kid") or ""))}</code></strong></div>
+        <div>Публичный ключ (base64url): <code>{html.escape(str(active_key.get("pubkey_b64") or ""))}</code></div>
+        <div>Создан: {html.escape(_fmt_ts(active_key.get("created_at")))}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Доверенные сети (allowed_cidrs)</h2>
+      </div>
+      <p class="sub-meta" style="margin-bottom:10px;">Передаются инстансу при привязке. Пресет <code>192.168.1.0/24</code> добавлен выключенным по умолчанию для проверки отказа из недоверенных сетей.</p>
+      <form method="post" action="/action">
+        <input type="hidden" name="action" value="save_system_cidrs">
+        <input type="hidden" name="tab" value="system">
+        {cidr_rows_html}
+        <div class="inline-row" style="margin-top:10px;">
+          <input type="text" name="new_cidr" placeholder="Добавить CIDR (например 172.18.0.0/16)" style="min-width:260px;">
+          <button type="submit" class="btn primary">Сохранить сети</button>
+        </div>
+      </form>
+    </div>
+    """
+
+    tab_body_html = settings_tab_html if active_tab == "settings" else (system_tab_html if active_tab == "system" else main_tab_html)
 
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -358,7 +526,14 @@ def render_dashboard_page(
 <body>
   <div class="wrap">
     <header>
-      <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span></div>
+      <div class="inline-row">
+        <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span></div>
+        <nav class="inline-row" style="gap:6px;">
+          <a class="btn sm {"primary" if active_tab == "main" else ""}" href="/?tab=main">Инстансы</a>
+          <a class="btn sm {"primary" if active_tab == "settings" else ""}" href="/?tab=settings">Настройки</a>
+          <a class="btn sm {"primary" if active_tab == "system" else ""}" href="/?tab=system">Система</a>
+        </nav>
+      </div>
       <div class="inline-row">
         <form method="post" action="/action" class="inline-row" style="margin:0;">
           <input type="hidden" name="action" value="save_poll_interval">
@@ -374,48 +549,7 @@ def render_dashboard_page(
     </header>
 
     {flash_html}
-
-    <div class="card">
-      <div class="card-head">
-        <h2>Инстансы ({len(instances)})</h2>
-        <div class="inline-row">
-          <span class="sub-meta">Автоопрос каждые <b>{poll_sec}</b> с</span>
-          <button type="button" class="btn primary sm" onclick="openInstModal(null)">+ Добавить инстанс</button>
-        </div>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Инстанс</th>
-            <th>Тип</th>
-            <th>Режим</th>
-            <th>Home Assistant</th>
-            <th>Health state</th>
-            <th>Опрошен</th>
-            <th>Действия</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows_html}
-        </tbody>
-      </table>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h3>Перенос настроек с инстанса на инстанс (целиком)</h3>
-      </div>
-      <form method="post" action="/action" class="inline-row">
-        <input type="hidden" name="action" value="clone_preview">
-        <label class="sub-meta">Источник:</label>
-        <select name="source_id" required>{src_opts}</select>
-        <label class="sub-meta">Цель:</label>
-        <select name="target_id" required>{tgt_opts}</select>
-        <button type="submit" class="btn primary">Предпросмотр переноса</button>
-      </form>
-      {preview_html}
-      {hist_html}
-    </div>
+    {tab_body_html}
   </div>
 
   <div id="instModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="instModalTitle">
@@ -449,7 +583,7 @@ def render_dashboard_page(
             </div>
           </div>
           <div class="inline-row" style="margin-top:10px;justify-content:space-between;">
-            <span class="sub-meta" style="margin:0;">При включённом «Авто» проверяются порты 8098 и 8099</span>
+            <span class="sub-meta" style="margin:0;">При включённом «Авто» проверяются порты {html.escape(probe_ports_str)}</span>
             <button type="button" id="probeBtn" class="btn" onclick="probeInstanceUrl()">Проверить /health</button>
           </div>
           <div id="probeStatus" class="probe-status"></div>
@@ -458,6 +592,11 @@ def render_dashboard_page(
         <div id="instInfoBox" class="info-box">
           <div class="info-title">Информация</div>
           <div class="info-grid" id="instInfoGrid"></div>
+        </div>
+
+        <div class="field" style="margin-bottom:10px;">
+          <label for="fHaId">Площадка Home Assistant</label>
+          <select id="fHaId" name="ha_id">{ha_host_opts}</select>
         </div>
 
         <div class="override-group">
@@ -491,8 +630,73 @@ def render_dashboard_page(
     </div>
   </div>
 
+  <div id="haHostModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="card-head" style="margin-bottom:10px;">
+        <h3>Добавить HA-хост</h3>
+        <button type="button" class="btn sm" onclick="closeHaHostModal()" aria-label="Закрыть">&times;</button>
+      </div>
+      <form method="post" action="/action">
+        <input type="hidden" name="action" value="save_ha_host">
+        <div class="field" style="margin-bottom:10px;">
+          <label for="fHaName">Название площадки</label>
+          <input type="text" id="fHaName" name="name" placeholder="Дом / Вилла #1" required>
+        </div>
+        <div class="field" style="margin-bottom:10px;">
+          <label for="fHaUrl">Внутренний URL Home Assistant</label>
+          <input type="text" id="fHaUrl" name="ha_url" placeholder="http://homeassistant.local:8123" required>
+        </div>
+        <div class="field" style="margin-bottom:12px;">
+          <label for="fHaBrowserUrl">URL для браузера (опционально)</label>
+          <input type="text" id="fHaBrowserUrl" name="browser_url" placeholder="http://ha.local:8123">
+        </div>
+        <div class="inline-row" style="justify-content:flex-end;">
+          <button type="button" class="btn" onclick="closeHaHostModal()">Отмена</button>
+          <button type="submit" class="btn primary">Сохранить HA-хост</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="pairModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="card-head" style="margin-bottom:10px;">
+        <h3 id="pairModalTitle">Привязать контроллер</h3>
+        <button type="button" class="btn sm" onclick="closePairModal()" aria-label="Закрыть">&times;</button>
+      </div>
+      <form method="post" action="/action">
+        <input type="hidden" name="action" value="pair_instance">
+        <input type="hidden" id="fPairInstId" name="instance_id" value="">
+        <p class="sub-meta" style="margin-bottom:10px;">Сгенерируйте одноразовый код в HA Ingress инстанса (Настройки &rarr; Система и сезон) и введите его ниже.</p>
+        <div class="field" style="margin-bottom:12px;">
+          <label for="fPairCode">Одноразовый код привязки</label>
+          <input type="text" id="fPairCode" name="pair_code" placeholder="123456" required>
+        </div>
+        <div class="inline-row" style="justify-content:flex-end;">
+          <button type="button" class="btn" onclick="closePairModal()">Отмена</button>
+          <button type="submit" class="btn primary">Привязать</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
     var _isEditMode = false;
+    function openHaHostModal() {{
+      document.getElementById('haHostModal').classList.add('open');
+    }}
+    function closeHaHostModal() {{
+      document.getElementById('haHostModal').classList.remove('open');
+    }}
+    function openPairModal(iid, name) {{
+      document.getElementById('fPairInstId').value = iid || '';
+      document.getElementById('pairModalTitle').textContent = 'Привязать контроллер: ' + (name || iid || '');
+      document.getElementById('fPairCode').value = '';
+      document.getElementById('pairModal').classList.add('open');
+    }}
+    function closePairModal() {{
+      document.getElementById('pairModal').classList.remove('open');
+    }}
 
     function splitHostPort(rawUrl) {{
       var s = String(rawUrl || '').trim().replace(/\\/+$/, '');
@@ -648,6 +852,7 @@ def render_dashboard_page(
       if (info.instance_name) items.push(['Имя из /health', info.instance_name]);
       if (info.host_id) items.push(['Host ID', info.host_id]);
       if (info.instance_uuid) items.push(['Instance UUID', info.instance_uuid]);
+      if (info.runtime_mode) items.push(['Режим запуска', info.runtime_mode]);
 
       if (!items.length) {{
         box.classList.remove('visible');
@@ -827,4 +1032,4 @@ def render_dashboard_page(
 </body>
 </html>
 """
-# BUILD_END: bld-20261227T1529Z-845399cd | src/web_ui.py | fix modal host/port grid layout and add client-side host/port validator
+# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/web_ui.py | add Settings (fastprobe ports), System (Ed25519 + CIDRs), HA-host modal, pairing modal, and handoff links

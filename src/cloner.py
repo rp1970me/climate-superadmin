@@ -1,9 +1,9 @@
-# FILE_BUILD: bld-20261226T1550Z-7d4a2e1c | src/cloner.py
+# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/cloner.py
 import json
 from typing import Any
 
 from config import HTTP_TIMEOUT_SEC
-from poller import http_json_request
+from poller import build_controller_auth_headers, http_json_request
 from storage import SuperadminStore, normalize_service_type
 
 
@@ -35,6 +35,7 @@ def preview_clone(
     source_inst: dict[str, Any] | None,
     target_inst: dict[str, Any] | None,
     *,
+    store: SuperadminStore | None = None,
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     err_msg = _validate_pair(source_inst, target_inst)
@@ -42,7 +43,8 @@ def preview_clone(
         return {"ok": False, "error": err_msg}
     assert source_inst is not None
     src_url = str(source_inst.get("internal_url") or "").rstrip("/")
-    status, data, raw, err = http_json_request(f"{src_url}/api/v1/settings/backup", timeout=timeout)
+    hdrs = build_controller_auth_headers(store, source_inst)
+    status, data, raw, err = http_json_request(f"{src_url}/api/v1/settings/backup", headers=hdrs, timeout=timeout)
     if status != 200 or not isinstance(data, dict):
         return {"ok": False, "error": f"Не удалось получить бэкап с источника: {err or f'HTTP {status}'}"}
     return {
@@ -61,7 +63,7 @@ def apply_clone(
     *,
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> dict[str, Any]:
-    prev = preview_clone(source_inst, target_inst, timeout=timeout)
+    prev = preview_clone(source_inst, target_inst, store=store, timeout=timeout)
     if not prev.get("ok"):
         return prev
     assert source_inst is not None and target_inst is not None
@@ -69,10 +71,12 @@ def apply_clone(
     tgt_id = str(target_inst["instance_id"])
     tgt_url = str(target_inst.get("internal_url") or "").rstrip("/")
 
+    tgt_hdrs = build_controller_auth_headers(store, target_inst)
     status, data, _raw, err = http_json_request(
         f"{tgt_url}/api/v1/settings/restore?preserve_instance_name=1",
         method="POST",
         body_text=str(prev["backup_json"]),
+        headers=tgt_hdrs,
         timeout=timeout,
     )
     if status != 200 or not isinstance(data, dict) or not data.get("ok"):
@@ -90,4 +94,4 @@ def apply_clone(
     )
     store.add_clone_history(source_id=src_id, target_id=tgt_id, mode="full", ok=True, summary=summary)
     return {"ok": True, "counts": counts, "summary": summary}
-# BUILD_END: bld-20261226T1550Z-7d4a2e1c | src/cloner.py | full settings cloning between compatible instances with preserve_instance_name
+# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/cloner.py | sign backup and restore requests with Ed25519 controller token when paired

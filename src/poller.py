@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261227T1529Z-845399cd | src/poller.py
+# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/poller.py
 import ipaddress
 import json
 import re
@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from config import HTTP_TIMEOUT_SEC, TZ
+from crypto_keys import sign_controller_token
 from storage import SuperadminStore, normalize_service_type
 
 _SEV_ORDER = {"healthy": 0, "warn": 1, "error": 2, "offline": 3}
@@ -57,13 +58,16 @@ def http_json_request(
     *,
     method: str = "GET",
     body_text: str | None = None,
+    headers: dict[str, str] | None = None,
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> tuple[int, Any, str, str]:
     data_bytes = body_text.encode("utf-8") if body_text is not None else None
-    headers = {"Accept": "application/json"}
+    req_headers = {"Accept": "application/json"}
     if data_bytes is not None:
-        headers["Content-Type"] = "application/json; charset=utf-8"
-    req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
+        req_headers["Content-Type"] = "application/json; charset=utf-8"
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data_bytes, headers=req_headers, method=method.upper())
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -324,6 +328,7 @@ def probe_instance(
         "rooms": data.get("rooms"),
         "instance_uuid": str(data.get("instance_uuid") or ""),
         "host_id": str(data.get("host_id") or ""),
+        "runtime_mode": str(data.get("runtime_mode") or ""),
     }
 
 
@@ -336,6 +341,7 @@ def probe_instance_auto(
     host: str = "",
     port: str | int = "",
     auto_port: bool = False,
+    probe_ports: list[int] | tuple[int, ...] | None = None,
     existing_ids: set[str] | None = None,
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> dict[str, Any]:
@@ -353,8 +359,9 @@ def probe_instance_auto(
         return probe_instance(explicit, existing_ids=existing_ids, timeout=timeout)
 
     base_host = f"{parsed.scheme}://{parsed.hostname}" if parsed.hostname else candidate
+    ports_to_try = list(probe_ports) if probe_ports else list(DEFAULT_INSTANCE_PORTS)
     hits: list[dict[str, Any]] = []
-    for p_num in DEFAULT_INSTANCE_PORTS:
+    for p_num in ports_to_try:
         res = probe_instance(f"{base_host}:{p_num}", existing_ids=existing_ids, timeout=timeout)
         if res.get("ok"):
             hits.append(res)
@@ -374,7 +381,101 @@ def probe_instance_auto(
     }
 
 
-def poll_instance(inst: dict[str, Any], *, timeout: float = HTTP_TIMEOUT_SEC) -> dict[str, Any]:
+def build_controller_auth_headers(store: SuperadminStore | None, inst: dict[str, Any] | None) -> dict[str, str]:
+    if store is None or not inst:
+        return {}
+    inst_uuid = str(inst.get("instance_uuid") or "").strip()
+    trusted_kid = str(inst.get("trusted_kid") or "").strip()
+    if not inst_uuid or not trusted_kid:
+        return {}
+    key_row = store.get_active_controller_key()
+    tok = sign_controller_token(key_row, inst_uuid)
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def pair_instance_controller(
+    store: SuperadminStore,
+    inst: dict[str, Any],
+    pair_code: str,
+    *,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    iid = str(inst.get("instance_id") or "").strip()
+    base_url = str(inst.get("internal_url") or "").rstrip("/")
+    code = str(pair_code or "").strip()
+    if not iid or not base_url or not code:
+        return {"ok": False, "error": "Укажите код привязки."}
+    key_row = store.get_active_controller_key()
+    cidrs = store.get_controller_cidrs()
+    body = json.dumps(
+        {
+            "code": code,
+            "kid": key_row["kid"],
+            "pubkey_b64": key_row["pubkey_b64"],
+            "allowed_cidrs": cidrs,
+            "label": "Climate Superadmin",
+        },
+        ensure_ascii=False,
+    )
+    status, data, _raw, err = http_json_request(
+        f"{base_url}/api/v1/auth/pair",
+        method="POST",
+        body_text=body,
+        timeout=timeout,
+    )
+    if status != 200 or not isinstance(data, dict) or not data.get("ok"):
+        detail = (data.get("error") if isinstance(data, dict) else "") or err or f"HTTP {status}"
+        return {"ok": False, "error": f"Ошибка привязки: {detail}"}
+    store.upsert_instance(
+        instance_id=iid,
+        display_name=str(inst.get("display_name") or iid),
+        service_type=str(inst.get("service_type") or "ac"),
+        internal_url=base_url,
+        external_url=str(inst.get("external_url") or ""),
+        enabled=bool(inst.get("enabled", 1)),
+        sort_order=int(inst.get("sort_order", 100)),
+        instance_uuid=str(data.get("instance_uuid") or inst.get("instance_uuid") or ""),
+        host_id=str(data.get("host_id") or inst.get("host_id") or ""),
+        runtime_mode=str(data.get("runtime_mode") or inst.get("runtime_mode") or ""),
+        trusted_kid=key_row["kid"],
+        paired_at=_utc_iso(),
+    )
+    return {"ok": True, "kid": key_row["kid"], "instance_uuid": str(data.get("instance_uuid") or "")}
+
+
+def request_instance_handoff(
+    store: SuperadminStore,
+    inst: dict[str, Any],
+    *,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    base_url = str(inst.get("internal_url") or "").rstrip("/")
+    browser_base = str(inst.get("external_url") or base_url).rstrip("/")
+    hdrs = build_controller_auth_headers(store, inst)
+    if not hdrs:
+        return {"ok": False, "error": "Инстанс не привязан доверенным ключом."}
+    status, data, _raw, err = http_json_request(
+        f"{base_url}/api/v1/auth/handoff",
+        method="POST",
+        body_text="{}",
+        headers=hdrs,
+        timeout=timeout,
+    )
+    if status != 200 or not isinstance(data, dict) or not data.get("ok") or not data.get("ticket"):
+        detail = (data.get("error") if isinstance(data, dict) else "") or err or f"HTTP {status}"
+        return {"ok": False, "error": f"Ошибка handoff: {detail}"}
+    return {
+        "ok": True,
+        "redirect_url": f"{browser_base}/auth/handoff?ticket={urllib.parse.quote(str(data['ticket']))}",
+    }
+
+
+def poll_instance(
+    inst: dict[str, Any],
+    *,
+    store: SuperadminStore | None = None,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
     iid = str(inst.get("instance_id") or "")
     base_url = str(inst.get("internal_url") or "").rstrip("/")
     now_iso = _utc_iso()
@@ -417,7 +518,15 @@ def poll_instance(inst: dict[str, Any], *, timeout: float = HTTP_TIMEOUT_SEC) ->
         if explicit_hs in ("warn", "error") and data.get("health_reason"):
             reasons.append(str(data.get("health_reason")))
     else:
-        l_status, l_data, _l_raw, _l_err = http_json_request(f"{base_url}/api/v1/logs?tail=200", timeout=timeout)
+        inst_eff = dict(inst)
+        if not inst_eff.get("instance_uuid") and data.get("instance_uuid"):
+            inst_eff["instance_uuid"] = str(data.get("instance_uuid") or "")
+        auth_hdrs = build_controller_auth_headers(store, inst_eff)
+        l_status, l_data, _l_raw, _l_err = http_json_request(
+            f"{base_url}/api/v1/logs?tail=200",
+            headers=auth_hdrs,
+            timeout=timeout,
+        )
         if l_status == 200 and isinstance(l_data, dict) and isinstance(l_data.get("entries"), list):
             log_st, log_reason = _compute_log_health_from_entries(l_data["entries"])
             health_state = _worst_state(health_state, log_st)
@@ -443,6 +552,9 @@ def poll_instance(inst: dict[str, Any], *, timeout: float = HTTP_TIMEOUT_SEC) ->
         "last_cron_ok": None if last_cron_ok is None else bool(last_cron_ok),
         "health_state": health_state,
         "health_reason": "; ".join(reasons),
+        "instance_uuid": str(data.get("instance_uuid") or ""),
+        "host_id": str(data.get("host_id") or ""),
+        "runtime_mode": str(data.get("runtime_mode") or ""),
         "raw": data,
         "polled_at": now_iso,
     }
@@ -452,8 +564,8 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
     instances = store.list_instances(only_enabled=True)
     results: list[dict[str, Any]] = []
     for inst in instances:
-        snap = poll_instance(inst, timeout=timeout)
+        snap = poll_instance(inst, store=store, timeout=timeout)
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261227T1529Z-845399cd | src/poller.py | fix normalize_instance_url port preservation and add validate_host_port
+# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/poller.py | add Ed25519 signing, fastprobe custom ports, controller pairing, and browser handoff

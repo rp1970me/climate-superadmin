@@ -1,7 +1,7 @@
-# FILE_BUILD: bld-20261226T1550Z-7d4a2e1c | Dockerfile
+# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | Dockerfile
 FROM python:3.12-alpine
 
-RUN apk add --no-cache tzdata
+RUN apk add --no-cache tzdata py3-cryptography
 
 WORKDIR /app
 COPY src/ /app/src/
@@ -16,4 +16,4 @@ VOLUME ["/data"]
 EXPOSE 8101
 
 CMD ["python3", "/app/src/runner.py"]
-# BUILD_END: bld-20261226T1550Z-7d4a2e1c | Dockerfile | initial Dockerfile for climate-superadmin
+# BUILD_END: bld-20261228T0825Z-7d9e3a1b | Dockerfile | add py3-cryptography for Ed25519 key management
