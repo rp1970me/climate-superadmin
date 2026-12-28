@@ -1,18 +1,11 @@
 {
-  "build_id": "bld-20261228T0825Z-7d9e3a1b",
+  "build_id": "bld-20261228T1622Z-5e8d3b2a",
   "version": "0.3.0",
   "branch": "local",
-  "commit_message": "bld-20261228T0825Z-7d9e3a1b: v0.3.0 Stage 2 security (Ed25519 + CIDRs, Settings fastprobe ports, System tab, ha_hosts, pairing, handoff)",
+  "commit_message": "bld-20261228T1622Z-5e8d3b2a: v0.3.0 fix cryptography install in CI gate and Dockerfile",
   "files": [
+    ".github/workflows/deploy.yml",
     "Dockerfile",
-    "src/config.py",
-    "src/crypto_keys.py",
-    "src/storage.py",
-    "src/poller.py",
-    "src/cloner.py",
-    "src/runner.py",
-    "src/web_ui.py",
-    "tests/test_superadmin.py",
     "build_manifest.json"
   ],
   "post_deploy": ""

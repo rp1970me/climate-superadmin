@@ -1,7 +1,8 @@
-# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | Dockerfile
+# FILE_BUILD: bld-20261228T1622Z-5e8d3b2a | Dockerfile
 FROM python:3.12-alpine
 
-RUN apk add --no-cache tzdata py3-cryptography
+RUN apk add --no-cache tzdata \
+    && pip install --no-cache-dir cryptography
 
 WORKDIR /app
 COPY src/ /app/src/
@@ -16,4 +17,4 @@ VOLUME ["/data"]
 EXPOSE 8101
 
 CMD ["python3", "/app/src/runner.py"]
-# BUILD_END: bld-20261228T0825Z-7d9e3a1b | Dockerfile | add py3-cryptography for Ed25519 key management
+# BUILD_END: bld-20261228T1622Z-5e8d3b2a | Dockerfile | install cryptography via pip for python3.12-alpine

@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T0720Z-b2c3d4e5 | .github/workflows/deploy.yml
+# FILE_BUILD: bld-20261228T1622Z-5e8d3b2a | .github/workflows/deploy.yml
 name: CI Gate (climate-superadmin)
 
 on:
@@ -206,10 +206,13 @@ jobs:
               sys.exit(1)
           EOF
 
+      - name: Install Python test dependencies
+        run: python3 -m pip install --quiet cryptography
+
       - name: Run offline unit tests
         env:
           PYTHONPATH: src
           DEBUG: 'false'
           TZ: 'Europe/Podgorica'
         run: python3 -m unittest discover -s tests -v
-# BUILD_END: bld-20261228T0720Z-b2c3d4e5 | .github/workflows/deploy.yml | add CI gate workflow for climate-superadmin local branch
+# BUILD_END: bld-20261228T1622Z-5e8d3b2a | .github/workflows/deploy.yml | install cryptography before running offline unit tests
