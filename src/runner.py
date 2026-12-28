@@ -1,0 +1,382 @@
+# FILE_BUILD: bld-20261227T1529Z-845399cd | src/runner.py
+import json
+import signal
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from cloner import apply_clone, preview_clone
+from config import APP_VERSION, DEFAULT_POLL_INTERVAL_SEC, SUPERADMIN_DB_PATH, SUPERADMIN_HOST, SUPERADMIN_PORT
+from poller import normalize_instance_url, poll_all_instances, poll_instance, probe_instance_auto, suggest_instance_id, validate_host_port
+from storage import SuperadminStore
+from web_ui import render_dashboard_page
+
+
+def _json_response(data: Any, status_code: int = 200) -> dict[str, Any]:
+    return {
+        "statusCode": status_code,
+        "headers": {"Content-Type": "application/json; charset=utf-8"},
+        "body": json.dumps(data, ensure_ascii=False),
+    }
+
+
+def _html_response(body: str, status_code: int = 200) -> dict[str, Any]:
+    return {
+        "statusCode": status_code,
+        "headers": {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"},
+        "body": body,
+    }
+
+
+def _redirect(location: str) -> dict[str, Any]:
+    return {
+        "statusCode": 303,
+        "headers": {"Location": location, "Content-Type": "text/plain; charset=utf-8"},
+        "body": "",
+    }
+
+
+def _parse_form(body_text: str) -> dict[str, str]:
+    parsed = urllib.parse.parse_qs(body_text or "", keep_blank_values=True)
+    return {k: (v[0] if v else "") for k, v in parsed.items()}
+
+
+def dispatch_http_request(
+    store: SuperadminStore,
+    method: str,
+    path: str,
+    query_params: dict[str, str] | None = None,
+    body_text: str = "",
+) -> dict[str, Any]:
+    m = str(method or "GET").upper()
+    clean_path = "/" + str(path or "/").strip().lstrip("/")
+    q = query_params or {}
+
+    if clean_path == "/health" and m == "GET":
+        db_ok = store.health_check()
+        return _json_response(
+            {
+                "ok": bool(db_ok),
+                "db_ok": db_ok,
+                "version": APP_VERSION,
+                "instances_count": len(store.list_instances()),
+                "poll_interval_sec": store.get_poll_interval_sec(),
+            },
+            status_code=200 if db_ok else 503,
+        )
+
+    if clean_path == "/api/v1/instances" and m == "GET":
+        return _json_response({"ok": True, "instances": store.list_instances_with_snapshots()})
+
+    if clean_path == "/api/v1/instances/probe" and m == "POST":
+        try:
+            payload = json.loads(body_text) if body_text.strip() else {}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(payload, dict):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        auto_port = bool(payload.get("auto_port"))
+        raw_url = str(payload.get("url") or "").strip()
+        host_val = str(payload.get("host") or "").strip()
+        port_val = str(payload.get("port") or "").strip()
+        target_host = host_val or raw_url
+        if not target_host:
+            return _json_response({"ok": False, "error": "Укажите IP/хост инстанса."}, status_code=400)
+        ok_v, err_v, norm_h, norm_p = validate_host_port(target_host, port_val, auto_port=auto_port)
+        if not ok_v:
+            return _json_response({"ok": False, "error": err_v}, status_code=400)
+        host_val = norm_h
+        port_val = "" if (auto_port and norm_p is None) else (str(norm_p) if norm_p is not None else "")
+        existing_ids = {str(i.get("instance_id") or "") for i in store.list_instances()}
+        res = probe_instance_auto(
+            raw_url,
+            host=host_val,
+            port=port_val,
+            auto_port=auto_port,
+            existing_ids=existing_ids,
+        )
+        return _json_response(res, status_code=200)
+
+    if clean_path == "/api/v1/poll" and m == "POST":
+        res = poll_all_instances(store)
+        return _json_response({"ok": True, "polled": len(res), "results": res})
+
+    if clean_path == "/api/v1/clone" and m == "POST":
+        try:
+            payload = json.loads(body_text) if body_text.strip() else {}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(payload, dict):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        src = store.get_instance(str(payload.get("source_id") or ""))
+        tgt = store.get_instance(str(payload.get("target_id") or ""))
+        if payload.get("preview"):
+            res = preview_clone(src, tgt)
+            return _json_response(res, status_code=200 if res.get("ok") else 400)
+        res = apply_clone(store, src, tgt)
+        return _json_response(res, status_code=200 if res.get("ok") else 400)
+
+    if clean_path == "/" and m == "GET":
+        edit_id = str(q.get("edit_id") or "").strip()
+        edit_inst = store.get_instance(edit_id) if edit_id else None
+        page = render_dashboard_page(
+            store,
+            flash_msg=str(q.get("msg") or ""),
+            flash_level=str(q.get("lvl") or "ok"),
+            edit_inst=edit_inst,
+        )
+        return _html_response(page)
+
+    if clean_path == "/action" and m == "POST":
+        form = _parse_form(body_text)
+        act = str(form.get("action") or "").strip()
+        msg = ""
+        lvl = "ok"
+
+        if act == "poll_all":
+            res = poll_all_instances(store)
+            online_cnt = sum(1 for r in res if r.get("online"))
+            msg = f"Опрошено инстансов: {len(res)} (в сети: {online_cnt})."
+        elif act == "poll_one":
+            iid = str(form.get("instance_id") or "").strip()
+            inst = store.get_instance(iid)
+            if not inst:
+                msg, lvl = f"Инстанс '{iid}' не найден.", "err"
+            else:
+                snap = poll_instance(inst)
+                store.save_poll_snapshot(snap)
+                msg = f"Инстанс {iid} опрошен ({snap.get('health_state')})."
+                if not snap.get("online"):
+                    lvl = "warn"
+        elif act == "save_poll_interval":
+            try:
+                sec = int(form.get("poll_interval_sec") or 300)
+                eff = store.set_poll_interval_sec(sec)
+                msg = f"Интервал опроса сохранён: {eff} с."
+            except (TypeError, ValueError):
+                msg, lvl = "Некорректный интервал опроса.", "err"
+        elif act == "save_instance":
+            try:
+                raw_int = str(form.get("internal_url") or form.get("address") or "").strip()
+                host_in = str(form.get("host") or "").strip()
+                port_in = str(form.get("port") or "").strip()
+                auto_port_in = str(form.get("auto_port") or "") in ("1", "true", "on")
+                if host_in:
+                    ok_v, err_v, norm_h, norm_p = validate_host_port(host_in, port_in, auto_port=auto_port_in)
+                    if not ok_v:
+                        raise ValueError(err_v)
+                    host_in = norm_h
+                    port_in = "" if (auto_port_in and norm_p is None) else (str(norm_p) if norm_p is not None else "")
+                elif raw_int:
+                    ok_v, err_v, norm_h, norm_p = validate_host_port(raw_int, port_in, auto_port=auto_port_in)
+                    if not ok_v:
+                        raise ValueError(err_v)
+                    raw_int = f"{norm_h}:{norm_p}" if norm_p is not None else norm_h
+                int_url = normalize_instance_url(
+                    raw_int,
+                    host=host_in,
+                    port="" if (auto_port_in and not port_in) else port_in,
+                )
+                if not int_url:
+                    raise ValueError("Укажите IP/хост инстанса")
+                iid = str(form.get("instance_id") or "").strip()
+                dname = str(form.get("display_name") or "").strip()
+                if form.get("display_name_mode") == "1" and str(form.get("use_display_name") or "") not in ("1", "true", "on"):
+                    dname = ""
+                stype = str(form.get("service_type") or "").strip()
+                ext_raw = str(form.get("external_url") or "").strip()
+                if form.get("browser_url_mode") == "1" and str(form.get("use_browser_url") or "") not in ("1", "true", "on"):
+                    ext_raw = ""
+                ext_url = normalize_instance_url(ext_raw)
+
+                parsed_int = urllib.parse.urlparse(int_url)
+                need_probe = (not iid) or (not parsed_int.port)
+                if need_probe:
+                    existing_ids = {str(i.get("instance_id") or "") for i in store.list_instances()}
+                    pdata = probe_instance_auto(
+                        raw_int,
+                        host=host_in or (f"{parsed_int.scheme}://{parsed_int.hostname}" if parsed_int.hostname else ""),
+                        port=port_in,
+                        auto_port=auto_port_in and not port_in,
+                        existing_ids=existing_ids,
+                    )
+                    if pdata.get("ok"):
+                        if pdata.get("internal_url"):
+                            int_url = str(pdata["internal_url"])
+                        if not iid:
+                            iid = str(pdata.get("suggested_id") or "")
+                        if not dname and form.get("display_name_mode") != "1":
+                            dname = str(pdata.get("display_name") or "")
+                        if not stype:
+                            stype = str(pdata.get("service_type") or "ac")
+                    else:
+                        if not urllib.parse.urlparse(int_url).port:
+                            raise ValueError(str(pdata.get("error") or "Не удалось определить порт инстанса"))
+                        if not stype:
+                            parsed_u = urllib.parse.urlparse(int_url)
+                            stype = "ventilation" if parsed_u.port in (8099, 18099) else "ac"
+                        if not iid:
+                            iid = suggest_instance_id(int_url, display_name=dname, service_type=stype, existing_ids=existing_ids)
+                if not stype:
+                    stype = "ac"
+
+                enabled_val = True if "enabled" not in form and not str(form.get("instance_id") or "").strip() else str(form.get("enabled") or "") in ("1", "true", "on")
+                saved = store.upsert_instance(
+                    instance_id=iid,
+                    display_name=dname or iid,
+                    service_type=stype,
+                    internal_url=int_url,
+                    external_url=ext_url,
+                    enabled=enabled_val,
+                )
+                if saved.get("enabled"):
+                    snap = poll_instance(saved)
+                    store.save_poll_snapshot(snap)
+                    status_lbl = "в сети" if snap.get("online") else "недоступен"
+                    msg = f"Инстанс '{saved['instance_id']}' сохранён и опрошен ({status_lbl})."
+                    if not snap.get("online"):
+                        lvl = "warn"
+                else:
+                    msg = f"Инстанс '{saved['instance_id']}' сохранён (опрос отключён)."
+            except Exception as exc:
+                msg, lvl = f"Ошибка сохранения: {exc}", "err"
+        elif act == "delete_instance":
+            iid = str(form.get("instance_id") or "").strip()
+            if store.delete_instance(iid):
+                msg = f"Инстанс '{iid}' удалён."
+            else:
+                msg, lvl = f"Инстанс '{iid}' не найден.", "err"
+        elif act == "clone_preview":
+            src_id = str(form.get("source_id") or "").strip()
+            tgt_id = str(form.get("target_id") or "").strip()
+            src = next((i for i in store.list_instances_with_snapshots() if i["instance_id"] == src_id), None)
+            tgt = next((i for i in store.list_instances_with_snapshots() if i["instance_id"] == tgt_id), None)
+            prev = preview_clone(src, tgt)
+            page = render_dashboard_page(
+                store,
+                clone_preview=prev,
+                clone_src=src_id,
+                clone_tgt=tgt_id,
+            )
+            return _html_response(page)
+        elif act == "clone_apply":
+            src_id = str(form.get("source_id") or "").strip()
+            tgt_id = str(form.get("target_id") or "").strip()
+            src = next((i for i in store.list_instances_with_snapshots() if i["instance_id"] == src_id), None)
+            tgt = next((i for i in store.list_instances_with_snapshots() if i["instance_id"] == tgt_id), None)
+            res = apply_clone(store, src, tgt)
+            if res.get("ok"):
+                msg = str(res.get("summary") or "Настройки перенесены.")
+            else:
+                msg, lvl = str(res.get("error") or "Ошибка переноса."), "err"
+        else:
+            msg, lvl = "Неизвестное действие.", "warn"
+
+        qs = urllib.parse.urlencode({"msg": msg, "lvl": lvl})
+        return _redirect(f"/?{qs}")
+
+    return _json_response({"ok": False, "error": "not_found"}, status_code=404)
+
+
+def _make_handler(store: SuperadminStore) -> type[BaseHTTPRequestHandler]:
+    class _Handler(BaseHTTPRequestHandler):
+        def _handle(self, method: str) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            q = {k: (v[0] if v else "") for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else ""
+            resp = dispatch_http_request(store, method, parsed.path, query_params=q, body_text=body)
+            status = int(resp.get("statusCode") or 200)
+            self.send_response(status)
+            for hk, hv in (resp.get("headers") or {}).items():
+                self.send_header(str(hk), str(hv))
+            raw_body = str(resp.get("body") or "").encode("utf-8")
+            self.send_header("Content-Length", str(len(raw_body)))
+            self.end_headers()
+            if method != "HEAD" and raw_body:
+                self.wfile.write(raw_body)
+
+        def do_GET(self) -> None:
+            self._handle("GET")
+
+        def do_POST(self) -> None:
+            self._handle("POST")
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    return _Handler
+
+
+def should_run_poll(
+    last_poll_mono: float,
+    last_poll_wall: float,
+    interval: int,
+    now_mono: float,
+    now_wall: float,
+) -> bool:
+    if last_poll_mono <= 0.0 or last_poll_wall <= 0.0:
+        return True
+    if (now_mono - last_poll_mono) >= interval:
+        return True
+    if (now_wall - last_poll_wall) >= interval:
+        return True
+    return False
+
+
+def main() -> None:
+    store = SuperadminStore(SUPERADMIN_DB_PATH)
+    store.seed_instances_from_env()
+    stop_event = threading.Event()
+
+    def _poller_loop() -> None:
+        last_poll_mono = 0.0
+        last_poll_wall = 0.0
+        while not stop_event.is_set():
+            try:
+                interval = store.get_poll_interval_sec()
+            except Exception as exc:
+                print(f"[superadmin] poll interval read error: {exc}", flush=True)
+                interval = DEFAULT_POLL_INTERVAL_SEC
+
+            now_m = time.monotonic()
+            now_w = time.time()
+            if should_run_poll(last_poll_mono, last_poll_wall, interval, now_m, now_w):
+                try:
+                    res = poll_all_instances(store)
+                    online_cnt = sum(1 for r in res if r.get("online"))
+                    print(f"[superadmin] poll: {online_cnt}/{len(res)} online", flush=True)
+                except Exception as exc:
+                    print(f"[superadmin] poll error: {exc}", flush=True)
+                last_poll_mono = time.monotonic()
+                last_poll_wall = time.time()
+            stop_event.wait(1.0)
+
+    poller_thread = threading.Thread(target=_poller_loop, name="superadmin-poller", daemon=True)
+    poller_thread.start()
+
+    server = ThreadingHTTPServer((SUPERADMIN_HOST, SUPERADMIN_PORT), _make_handler(store))
+    print(f"[superadmin] listening on http://{SUPERADMIN_HOST}:{SUPERADMIN_PORT} (v{APP_VERSION})", flush=True)
+
+    def _shutdown(signum: int, _frame: Any) -> None:
+        print(f"[superadmin] signal {signum}, shutting down...", flush=True)
+        stop_event.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
+    try:
+        server.serve_forever()
+    finally:
+        stop_event.set()
+        poller_thread.join(timeout=5.0)
+        server.server_close()
+        store.close()
+
+
+if __name__ == "__main__":
+    main()
+# BUILD_END: bld-20261227T1529Z-845399cd | src/runner.py | validate host/port on probe and save_instance without losing custom ports

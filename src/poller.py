@@ -1,0 +1,459 @@
+# FILE_BUILD: bld-20261227T1529Z-845399cd | src/poller.py
+import ipaddress
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any
+
+from config import HTTP_TIMEOUT_SEC, TZ
+from storage import SuperadminStore, normalize_service_type
+
+_SEV_ORDER = {"healthy": 0, "warn": 1, "error": 2, "offline": 3}
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _parse_iso_dt(raw: Any) -> datetime | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _extract_db_ok(raw_val: Any) -> bool | None:
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, dict):
+        ok_val = raw_val.get("ok")
+        return None if ok_val is None else bool(ok_val)
+    return bool(raw_val)
+
+
+def _extract_uptime_sec(raw_val: Any) -> int | None:
+    if raw_val is None or isinstance(raw_val, bool):
+        return None
+    try:
+        val = int(float(raw_val))
+        return max(0, val)
+    except (TypeError, ValueError):
+        return None
+
+
+def http_json_request(
+    url: str,
+    *,
+    method: str = "GET",
+    body_text: str | None = None,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> tuple[int, Any, str, str]:
+    data_bytes = body_text.encode("utf-8") if body_text is not None else None
+    headers = {"Accept": "application/json"}
+    if data_bytes is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw) if raw.strip() else {}
+            except (json.JSONDecodeError, TypeError, ValueError):
+                parsed = None
+            return int(resp.status), parsed, raw, ""
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        try:
+            parsed = json.loads(raw) if raw.strip() else None
+        except (json.JSONDecodeError, TypeError, ValueError):
+            parsed = None
+        return int(exc.code), parsed, raw, f"HTTP {exc.code}"
+    except Exception as exc:
+        return 0, None, "", str(exc)
+
+
+def _worst_state(a: str, b: str) -> str:
+    return a if _SEV_ORDER.get(a, 0) >= _SEV_ORDER.get(b, 0) else b
+
+
+def _compute_log_health_from_entries(entries: list[dict[str, Any]]) -> tuple[str, str]:
+    today = datetime.now(timezone.utc).astimezone(TZ).date()
+    worst = "healthy"
+    last_err_ev = ""
+    last_warn_ev = ""
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        dt = _parse_iso_dt(item.get("ts"))
+        if not dt or dt.astimezone(TZ).date() != today:
+            continue
+        lvl = str(item.get("level") or "").strip().lower()
+        ev = str(item.get("event") or "log").strip()
+        if lvl in ("error", "err", "critical", "fatal"):
+            worst = _worst_state(worst, "error")
+            last_err_ev = ev
+        elif lvl in ("warn", "warning"):
+            worst = _worst_state(worst, "warn")
+            last_warn_ev = ev
+    if worst == "error":
+        return "error", f"Ошибка в логе: {last_err_ev}" if last_err_ev else "Ошибки в суточном логе"
+    if worst == "warn":
+        return "warn", f"Предупреждение: {last_warn_ev}" if last_warn_ev else "Предупреждения в суточном логе"
+    return "healthy", ""
+
+
+def normalize_instance_url(raw_url: str, *, host: str = "", port: str | int = "") -> str:
+    s = str(raw_url or "").strip().rstrip("/")
+    h_in = str(host or "").strip().rstrip("/")
+    p_in = str(port or "").strip()
+    if not s and h_in:
+        cand = h_in if "://" in h_in else f"http://{h_in}"
+        try:
+            parsed = urllib.parse.urlparse(cand)
+        except ValueError:
+            return ""
+        scheme = (parsed.scheme or "http").lower()
+        hostname = parsed.hostname or ""
+        if not hostname:
+            return ""
+        host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+        final_port = p_in or (str(parsed.port) if parsed.port else "")
+        return f"{scheme}://{host_fmt}:{final_port}" if final_port else f"{scheme}://{host_fmt}"
+    if not s:
+        return ""
+    if "://" not in s:
+        s = f"http://{s}"
+    if p_in:
+        try:
+            parsed = urllib.parse.urlparse(s)
+        except ValueError:
+            return ""
+        if parsed.hostname and not parsed.port:
+            host_fmt = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+            return f"{(parsed.scheme or 'http').lower()}://{host_fmt}:{p_in}"
+    return s
+
+
+_HOST_LABEL_RE = re.compile(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+
+
+def validate_host_port(
+    host: str,
+    port: str | int = "",
+    *,
+    auto_port: bool = False,
+) -> tuple[bool, str, str, int | None]:
+    h_raw = str(host or "").strip()
+    p_raw = str(port or "").strip()
+    if not h_raw:
+        return False, "Укажите хост (IP, URL или алиас).", "", None
+    if any(ch.isspace() for ch in h_raw):
+        return False, "Хост не должен содержать пробелы.", "", None
+    if any(ch in h_raw for ch in ("?", "#", "@", "\\")):
+        return False, "Хост содержит недопустимые символы (?, #, @, \\).", "", None
+    try:
+        h_raw.encode("ascii")
+    except UnicodeEncodeError:
+        return False, "Хост должен содержать только ASCII-символы (IP, домен или алиас).", "", None
+
+    cand = h_raw if "://" in h_raw else f"http://{h_raw}"
+    try:
+        parsed = urllib.parse.urlparse(cand)
+    except ValueError:
+        return False, "Некорректный формат адреса хоста.", "", None
+
+    scheme = (parsed.scheme or "http").lower()
+    if scheme not in ("http", "https"):
+        return False, "Поддерживаются только схемы http:// и https://.", "", None
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False, "В поле хоста укажите только адрес без пути и параметров.", "", None
+
+    hostname = (parsed.hostname or "").strip()
+    if not hostname:
+        return False, "Не удалось распознать имя хоста или IP.", "", None
+
+    is_ipv4_like = bool(re.fullmatch(r"[0-9.]+", hostname))
+    if is_ipv4_like:
+        try:
+            ipaddress.IPv4Address(hostname)
+        except ValueError:
+            return False, f"Некорректный IPv4-адрес: {hostname}", "", None
+    else:
+        is_ip = False
+        try:
+            ipaddress.ip_address(hostname)
+            is_ip = True
+        except ValueError:
+            is_ip = False
+        if not is_ip:
+            if len(hostname) > 253 or hostname.startswith(".") or hostname.endswith("."):
+                return False, f"Некорректное имя хоста: {hostname}", "", None
+            labels = hostname.split(".")
+            if not all(_HOST_LABEL_RE.match(lbl) for lbl in labels):
+                return False, f"Некорректное имя хоста или алиас: {hostname}", "", None
+
+    port_num: int | None = None
+    if p_raw:
+        if not p_raw.isdigit():
+            return False, "Порт должен быть целым числом от 1 до 65535.", "", None
+        port_num = int(p_raw)
+        if port_num < 1 or port_num > 65535:
+            return False, "Порт должен быть в диапазоне от 1 до 65535.", "", None
+    elif parsed.port is not None:
+        port_num = int(parsed.port)
+    elif not auto_port:
+        return False, "Укажите порт (1–65535) или включите «Авто».", "", None
+
+    host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+    norm_host = f"{scheme}://{host_fmt}"
+    return True, "", norm_host, port_num
+
+
+def slugify_id(raw: str, fallback: str = "instance") -> str:
+    s = re.sub(r"[^a-z0-9_-]+", "-", str(raw or "").strip().lower()).strip("-_")
+    return s[:40] if s else fallback
+
+
+def suggest_instance_id(
+    base_url: str,
+    *,
+    display_name: str = "",
+    service_type: str = "ac",
+    existing_ids: set[str] | None = None,
+) -> str:
+    parsed_url = urllib.parse.urlparse(base_url)
+    host_part = parsed_url.hostname or "instance"
+    base_slug = slugify_id(
+        host_part if host_part not in ("localhost", "127.0.0.1") else (display_name or service_type),
+        fallback="instance",
+    )
+    if base_slug in ("localhost", "127-0-0-1", "instance") and parsed_url.port:
+        base_slug = slugify_id(f"{service_type}-{parsed_url.port}", fallback="instance")
+    elif parsed_url.port and re.fullmatch(r"\d+(?:-\d+){3}", base_slug):
+        base_slug = slugify_id(f"{service_type}-{base_slug}-{parsed_url.port}", fallback="instance")
+
+    taken = existing_ids or set()
+    suggested_id = base_slug
+    idx = 2
+    while suggested_id in taken:
+        suggested_id = f"{base_slug}-{idx}"
+        idx += 1
+    return suggested_id
+
+
+def probe_instance(
+    raw_url: str,
+    *,
+    existing_ids: set[str] | None = None,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    base_url = normalize_instance_url(raw_url)
+    if not base_url:
+        return {"ok": False, "internal_url": "", "error": "Укажите IP/хост и порт инстанса."}
+
+    status, data, _raw, err = http_json_request(f"{base_url}/health", timeout=timeout)
+    if status != 200 or not isinstance(data, dict) or not any(k in data for k in ("ok", "db_ok", "ha_ok")):
+        return {
+            "ok": False,
+            "internal_url": base_url,
+            "error": err or f"Не удалось получить /health (HTTP {status})",
+        }
+
+    app_type_raw = str(data.get("appliance_type") or data.get("addon_type") or "").strip().lower()
+    stype_raw = str(data.get("service_type") or app_type_raw or "").strip().lower()
+    if stype_raw:
+        stype = normalize_service_type(stype_raw)
+    else:
+        m_status, m_data, _m_raw, _m_err = http_json_request(f"{base_url}/manifest.json", timeout=timeout)
+        m_text = ""
+        if m_status == 200 and isinstance(m_data, dict):
+            m_text = f"{m_data.get('name', '')} {m_data.get('short_name', '')}".lower()
+        if "prana" in m_text:
+            stype = "ventilation"
+        elif "smart-ic" in m_text or "smart_ic" in m_text:
+            stype = "ac"
+        else:
+            parsed_u = urllib.parse.urlparse(base_url)
+            port = parsed_u.port
+            stype = "ventilation" if port in (8099, 18099) else "ac"
+
+    appliance_type = app_type_raw or ("recuperator" if stype == "ventilation" else "air_conditioner")
+    parsed_url = urllib.parse.urlparse(base_url)
+    host_part = parsed_url.hostname or "instance"
+    host_slug = f"{host_part}:{parsed_url.port}" if parsed_url.port else host_part
+
+    inst_name = str(data.get("instance_name") or "").strip()
+    ha_loc = str(data.get("ha_location_name") or "").strip()
+    display_name = inst_name or ha_loc or host_slug
+
+    suggested_id = suggest_instance_id(
+        base_url,
+        display_name=display_name,
+        service_type=stype,
+        existing_ids=existing_ids,
+    )
+
+    return {
+        "ok": True,
+        "internal_url": base_url,
+        "external_url": base_url,
+        "host": host_part,
+        "port": parsed_url.port,
+        "suggested_id": suggested_id,
+        "display_name": display_name,
+        "service_type": stype,
+        "appliance_type": appliance_type,
+        "uptime_sec": _extract_uptime_sec(data.get("uptime_sec")),
+        "version": str(data.get("version") or ""),
+        "instance_name": inst_name,
+        "ha_location_name": ha_loc,
+        "sandbox": data.get("sandbox"),
+        "ha_ok": data.get("ha_ok"),
+        "db_ok": _extract_db_ok(data.get("db_ok")),
+        "rooms": data.get("rooms"),
+        "instance_uuid": str(data.get("instance_uuid") or ""),
+        "host_id": str(data.get("host_id") or ""),
+    }
+
+
+DEFAULT_INSTANCE_PORTS = (8098, 8099)
+
+
+def probe_instance_auto(
+    raw_url: str = "",
+    *,
+    host: str = "",
+    port: str | int = "",
+    auto_port: bool = False,
+    existing_ids: set[str] | None = None,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    port_str = str(port or "").strip()
+    candidate = normalize_instance_url(raw_url, host=host, port="" if auto_port else port_str)
+    if not candidate:
+        return {"ok": False, "internal_url": "", "error": "Укажите IP/хост инстанса."}
+
+    parsed = urllib.parse.urlparse(candidate)
+    if parsed.port and not auto_port:
+        return probe_instance(candidate, existing_ids=existing_ids, timeout=timeout)
+
+    if port_str and not auto_port:
+        explicit = normalize_instance_url("", host=f"{parsed.scheme}://{parsed.hostname}", port=port_str)
+        return probe_instance(explicit, existing_ids=existing_ids, timeout=timeout)
+
+    base_host = f"{parsed.scheme}://{parsed.hostname}" if parsed.hostname else candidate
+    hits: list[dict[str, Any]] = []
+    for p_num in DEFAULT_INSTANCE_PORTS:
+        res = probe_instance(f"{base_host}:{p_num}", existing_ids=existing_ids, timeout=timeout)
+        if res.get("ok"):
+            hits.append(res)
+
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        primary = dict(hits[0])
+        primary["multiple"] = True
+        primary["candidates"] = hits
+        return primary
+
+    return {
+        "ok": False,
+        "internal_url": "",
+        "error": "Инстанс не ответил на стандартных портах (8098, 8099). Снимите галку «Авто» и укажите порт вручную.",
+    }
+
+
+def poll_instance(inst: dict[str, Any], *, timeout: float = HTTP_TIMEOUT_SEC) -> dict[str, Any]:
+    iid = str(inst.get("instance_id") or "")
+    base_url = str(inst.get("internal_url") or "").rstrip("/")
+    now_iso = _utc_iso()
+
+    status, data, _raw, err = http_json_request(f"{base_url}/health", timeout=timeout)
+    if status != 200 or not isinstance(data, dict):
+        return {
+            "instance_id": iid,
+            "online": False,
+            "http_status": status,
+            "error_text": err or f"HTTP {status}",
+            "health_state": "offline",
+            "health_reason": err or f"Инстанс недоступен (HTTP {status})",
+            "raw": {},
+            "polled_at": now_iso,
+        }
+
+    db_ok = _extract_db_ok(data.get("db_ok"))
+    ha_ok = data.get("ha_ok")
+    last_cron_ok = data.get("last_cron_ok")
+    sandbox = data.get("sandbox")
+    app_type_raw = str(data.get("appliance_type") or data.get("addon_type") or "").strip().lower()
+    stype = normalize_service_type(data.get("service_type") or app_type_raw or inst.get("service_type"))
+    appliance_type = app_type_raw or ("recuperator" if stype == "ventilation" else "air_conditioner")
+    uptime_sec = _extract_uptime_sec(data.get("uptime_sec"))
+
+    health_state = "healthy"
+    reasons: list[str] = []
+
+    if db_ok is False:
+        health_state = _worst_state(health_state, "error")
+        reasons.append("Ошибка БД (db_ok=false)")
+    if last_cron_ok is False:
+        health_state = _worst_state(health_state, "error")
+        reasons.append("Последний цикл cron завершился с ошибкой")
+
+    explicit_hs = str(data.get("health_state") or "").strip().lower()
+    if explicit_hs in ("healthy", "warn", "error"):
+        health_state = _worst_state(health_state, explicit_hs)
+        if explicit_hs in ("warn", "error") and data.get("health_reason"):
+            reasons.append(str(data.get("health_reason")))
+    else:
+        l_status, l_data, _l_raw, _l_err = http_json_request(f"{base_url}/api/v1/logs?tail=200", timeout=timeout)
+        if l_status == 200 and isinstance(l_data, dict) and isinstance(l_data.get("entries"), list):
+            log_st, log_reason = _compute_log_health_from_entries(l_data["entries"])
+            health_state = _worst_state(health_state, log_st)
+            if log_reason:
+                reasons.append(log_reason)
+
+    return {
+        "instance_id": iid,
+        "online": True,
+        "http_status": status,
+        "error_text": "",
+        "version": str(data.get("version") or ""),
+        "instance_name": str(data.get("instance_name") or ""),
+        "ha_location_name": str(data.get("ha_location_name") or ""),
+        "service_type": stype,
+        "appliance_type": appliance_type,
+        "uptime_sec": uptime_sec,
+        "sandbox": None if sandbox is None else bool(sandbox),
+        "db_ok": db_ok,
+        "ha_ok": None if ha_ok is None else bool(ha_ok),
+        "rooms_count": data.get("rooms"),
+        "last_cron_at": str(data.get("last_cron_at") or ""),
+        "last_cron_ok": None if last_cron_ok is None else bool(last_cron_ok),
+        "health_state": health_state,
+        "health_reason": "; ".join(reasons),
+        "raw": data,
+        "polled_at": now_iso,
+    }
+
+
+def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_SEC) -> list[dict[str, Any]]:
+    instances = store.list_instances(only_enabled=True)
+    results: list[dict[str, Any]] = []
+    for inst in instances:
+        snap = poll_instance(inst, timeout=timeout)
+        store.save_poll_snapshot(snap)
+        results.append(snap)
+    return results
+# BUILD_END: bld-20261227T1529Z-845399cd | src/poller.py | fix normalize_instance_url port preservation and add validate_host_port

@@ -1,0 +1,830 @@
+# FILE_BUILD: bld-20261227T1529Z-845399cd | src/web_ui.py
+import html
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from config import APP_VERSION, TZ
+from storage import SuperadminStore
+
+_ICON_OPEN = (
+    '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M6 3H3v10h10v-3"/><path d="M9 3h4v4"/><path d="M13 3L7 9"/></svg>'
+)
+_ICON_POLL = (
+    '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v3h-3"/></svg>'
+)
+_ICON_EDIT = (
+    '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M11.5 2.5l2 2L5.5 12.5H3.5v-2z"/></svg>'
+)
+_ICON_DELETE = (
+    '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M2.5 4.5h11"/><path d="M6 2.5h4"/><path d="M4.5 4.5l.7 9h5.6l.7-9"/>'
+    '<path d="M6.8 7v4"/><path d="M9.2 7v4"/></svg>'
+)
+
+
+def _fmt_ts(iso_str: Any) -> str:
+    s = str(iso_str or "").strip()
+    if not s:
+        return "—"
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return s
+
+
+def _fmt_uptime(val: Any) -> str:
+    if val is None or isinstance(val, bool):
+        return ""
+    try:
+        sec = max(0, int(val))
+    except (TypeError, ValueError):
+        return ""
+    if sec < 60:
+        return f"{sec}с"
+    mins = sec // 60
+    if mins < 60:
+        return f"{mins}м"
+    hours, rem_m = divmod(mins, 60)
+    if hours < 24:
+        return f"{hours}ч {rem_m}м"
+    days, rem_h = divmod(hours, 24)
+    return f"{days}д {rem_h}ч"
+
+
+def _type_badge(stype: str, appliance_type: str = "") -> str:
+    app = str(appliance_type or "").strip().lower()
+    if app == "recuperator" or stype == "ventilation":
+        return '<span class="badge info">Рекуператор</span>'
+    return '<span class="badge neutral">Кондиционер</span>'
+
+
+def _mode_badge(sandbox: Any, online: Any) -> str:
+    if not online or sandbox is None:
+        return '<span class="badge muted">—</span>'
+    if sandbox:
+        return '<span class="badge warn">Песочница</span>'
+    return '<span class="badge on">Боевой</span>'
+
+
+def _ha_badge(ha_ok: Any, online: Any) -> str:
+    if not online or ha_ok is None:
+        return '<span class="badge muted">—</span>'
+    if ha_ok:
+        return '<span class="badge on">Подключён</span>'
+    return '<span class="badge err">Нет связи</span>'
+
+
+def _health_badge(state: Any, reason: str = "") -> str:
+    st = str(state or "offline").strip().lower()
+    if st == "healthy":
+        lbl, cls = "ОК", "on"
+    elif st == "warn":
+        lbl, cls = "Предупреждение", "warn"
+    elif st == "error":
+        lbl, cls = "Ошибка", "err"
+    else:
+        lbl, cls = "Недоступен", "muted"
+    title_attr = f' title="{html.escape(reason, quote=True)}"' if reason else ""
+    reason_html = f'<div class="sub-reason">{html.escape(reason)}</div>' if reason else ""
+    return f'<span class="badge {cls}"{title_attr}>{lbl}</span>{reason_html}'
+
+
+def _inst_to_modal_dict(inst: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "instance_id": str(inst.get("instance_id") or ""),
+        "display_name": str(inst.get("display_name") or ""),
+        "snap_instance_name": str(inst.get("snap_instance_name") or ""),
+        "effective_name": str(inst.get("effective_name") or ""),
+        "service_type": str(inst.get("service_type") or "ac"),
+        "effective_type": str(inst.get("effective_type") or inst.get("service_type") or "ac"),
+        "appliance_type": str(inst.get("appliance_type") or ""),
+        "internal_url": str(inst.get("internal_url") or ""),
+        "external_url": str(inst.get("external_url") or ""),
+        "enabled": bool(inst.get("enabled", 1)),
+        "version": str(inst.get("version") or ""),
+        "sandbox": inst.get("sandbox"),
+        "ha_ok": inst.get("ha_ok"),
+        "online": bool(inst.get("online")),
+    }
+
+
+def render_dashboard_page(
+    store: SuperadminStore,
+    *,
+    flash_msg: str = "",
+    flash_level: str = "ok",
+    clone_preview: dict[str, Any] | None = None,
+    clone_src: str = "",
+    clone_tgt: str = "",
+    edit_inst: dict[str, Any] | None = None,
+) -> str:
+    instances = store.list_instances_with_snapshots()
+    poll_sec = store.get_poll_interval_sec()
+    history = store.list_clone_history(limit=10)
+
+    flash_html = (
+        f'<div class="alert {html.escape(flash_level, quote=True)}">{html.escape(flash_msg)}</div>'
+        if flash_msg
+        else ""
+    )
+
+    rows_html = ""
+    if not instances:
+        rows_html = (
+            '<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">'
+            'Инстансы не настроены. Нажмите <b>+ Добавить инстанс</b> или задайте <code>INSTANCES_JSON</code>.'
+            "</td></tr>"
+        )
+    else:
+        for inst in instances:
+            iid = str(inst.get("instance_id") or "")
+            eff_name = str(inst.get("effective_name") or iid)
+            ha_loc = str(inst.get("ha_location_name") or "")
+            ver = str(inst.get("version") or "")
+            ext_url = str(inst.get("external_url") or inst.get("internal_url") or "")
+            int_url = str(inst.get("internal_url") or "")
+            online = bool(inst.get("online"))
+            disabled = not bool(inst.get("enabled", 1))
+            up_str = _fmt_uptime(inst.get("uptime_sec")) if online else ""
+
+            meta_parts = [f"<code>{html.escape(iid)}</code>"]
+            if ver:
+                meta_parts.append(f"v{html.escape(ver)}")
+            if up_str:
+                meta_parts.append(f"аптайм {html.escape(up_str)}")
+            if ha_loc and ha_loc != eff_name:
+                meta_parts.append(f"HA: {html.escape(ha_loc)}")
+            if disabled:
+                meta_parts.append("отключён")
+
+            name_cell = (
+                f'<div class="inst-title"><a href="{html.escape(ext_url, quote=True)}" target="_blank" rel="noopener">{html.escape(eff_name)}</a></div>'
+                f'<div class="sub-meta">{" · ".join(meta_parts)}</div>'
+                f'<div class="sub-meta" style="opacity:0.75;">{html.escape(int_url)}</div>'
+            )
+
+            edit_payload = json.dumps(_inst_to_modal_dict(inst), ensure_ascii=False)
+            del_confirm = json.dumps(f"Удалить инстанс {eff_name} ({iid}) из суперадминки?", ensure_ascii=False)
+
+            actions_cell = (
+                f'<div class="row-actions">'
+                f'<a class="btn sm icon-btn" href="{html.escape(ext_url, quote=True)}" target="_blank" rel="noopener" title="Открыть" aria-label="Открыть">{_ICON_OPEN}</a>'
+                f'<form method="post" action="/action" style="margin:0;">'
+                f'<input type="hidden" name="action" value="poll_one">'
+                f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
+                f'<button type="submit" class="btn sm icon-btn" title="Опросить" aria-label="Опросить">{_ICON_POLL}</button>'
+                f"</form>"
+                f'<button type="button" class="btn sm icon-btn" onclick="openInstModal(this)" data-inst="{html.escape(edit_payload, quote=True)}" title="Редактировать" aria-label="Редактировать">{_ICON_EDIT}</button>'
+                f'<form method="post" action="/action" style="margin:0;" onsubmit="return confirm({html.escape(del_confirm, quote=True)});">'
+                f'<input type="hidden" name="action" value="delete_instance">'
+                f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
+                f'<button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить" aria-label="Удалить">{_ICON_DELETE}</button>'
+                f"</form>"
+                f"</div>"
+            )
+
+            rows_html += (
+                f"<tr>"
+                f"<td>{name_cell}</td>"
+                f"<td>{_type_badge(str(inst.get('effective_type') or 'ac'), str(inst.get('appliance_type') or ''))}</td>"
+                f"<td>{_mode_badge(inst.get('sandbox'), online)}</td>"
+                f"<td>{_ha_badge(inst.get('ha_ok'), online)}</td>"
+                f"<td>{_health_badge(inst.get('health_state'), str(inst.get('health_reason') or ''))}</td>"
+                f'<td class="mono">{html.escape(_fmt_ts(inst.get("polled_at")))}</td>'
+                f"<td>{actions_cell}</td>"
+                f"</tr>"
+            )
+
+    src_opts = "".join(
+        f'<option value="{html.escape(str(i["instance_id"]), quote=True)}" {"selected" if i["instance_id"] == clone_src else ""}>'
+        f'{html.escape(str(i["effective_name"]))} ({html.escape(str(i["instance_id"]))} · { "Рек." if i["effective_type"] == "ventilation" else "Конд." })'
+        f"</option>"
+        for i in instances
+    )
+    tgt_opts = "".join(
+        f'<option value="{html.escape(str(i["instance_id"]), quote=True)}" {"selected" if i["instance_id"] == clone_tgt else ""}>'
+        f'{html.escape(str(i["effective_name"]))} ({html.escape(str(i["instance_id"]))} · { "Рек." if i["effective_type"] == "ventilation" else "Конд." })'
+        f"</option>"
+        for i in instances
+    )
+
+    preview_html = ""
+    if isinstance(clone_preview, dict):
+        if clone_preview.get("ok"):
+            c = clone_preview.get("counts") or {}
+            preview_html = f"""
+            <div class="preview-box">
+              <div><strong>Предпросмотр переноса:</strong> <code>{html.escape(clone_src)}</code> &rarr; <code>{html.escape(clone_tgt)}</code></div>
+              <div class="sub-meta" style="margin-top:6px;">
+                Пар: <b>{c.get('devices', 0)}</b> · Пультов: <b>{c.get('remotes', 0)}</b> ·
+                Кондиционеров: <b>{c.get('air_conditioners', 0)}</b> · Профилей: <b>{c.get('room_profiles', 0)}</b> ·
+                Правил: <b>{c.get('regulation_rules', 0)}</b> · Комнат: <b>{c.get('rooms', 0)}</b> ·
+                Датчиков: <b>{c.get('room_sensors', 0)}</b>
+              </div>
+              <div class="sub-meta" style="margin-top:4px;color:#6f4f00;">
+                Внимание: все настройки целевого инстанса будут перезаписаны, но его <b>имя (instance_name)</b> сохранится.
+              </div>
+              <form method="post" action="/action" style="margin-top:10px;" onsubmit="return confirm('Перезаписать все настройки целевого инстанса?');">
+                <input type="hidden" name="action" value="clone_apply">
+                <input type="hidden" name="source_id" value="{html.escape(clone_src, quote=True)}">
+                <input type="hidden" name="target_id" value="{html.escape(clone_tgt, quote=True)}">
+                <button type="submit" class="btn danger">Подтвердить и перенести целиком</button>
+              </form>
+            </div>
+            """
+        else:
+            preview_html = f'<div class="alert err" style="margin-top:10px;">{html.escape(str(clone_preview.get("error") or "Ошибка"))}</div>'
+
+    hist_html = ""
+    if history:
+        items_h = "".join(
+            f'<div class="hist-item"><span class="badge {"on" if h["ok"] else "err"}">{"ОК" if h["ok"] else "Ошибка"}</span> '
+            f'<span class="mono">{html.escape(_fmt_ts(h["created_at"]))}</span> — {html.escape(str(h["summary"]))}</div>'
+            for h in history
+        )
+        hist_html = f'<div style="margin-top:14px;"><div class="sub-meta" style="margin-bottom:6px;"><b>Последние переносы:</b></div>{items_h}</div>'
+
+    init_edit_json = json.dumps(_inst_to_modal_dict(edit_inst), ensure_ascii=False) if edit_inst else "null"
+
+    return f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Climate Superadmin</title>
+<style>
+  :root {{
+    --bg: #f4f6f8;
+    --card: #ffffff;
+    --border: #d8dee4;
+    --text: #1f2328;
+    --muted: #656d76;
+    --primary: #1f6feb;
+    --danger: #cf222e;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }}
+  .wrap {{ max-width: 1180px; margin: 0 auto; padding: 18px 16px 40px; }}
+  header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }}
+  .brand {{ font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; }}
+  .ver {{ font-size: 12px; font-weight: 500; color: var(--muted); background: #eaeef2; padding: 2px 7px; border-radius: 10px; }}
+  .card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }}
+  .card-head {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }}
+  h2, h3 {{ margin: 0; font-size: 16px; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+  th, td {{ text-align: left; padding: 10px 8px; border-bottom: 1px solid #eaeef2; vertical-align: top; }}
+  th {{ font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); font-weight: 600; }}
+  .inst-title a {{ font-weight: 600; color: var(--primary); text-decoration: none; }}
+  .inst-title a:hover {{ text-decoration: underline; }}
+  .sub-meta {{ font-size: 12px; color: var(--muted); margin-top: 2px; }}
+  .sub-reason {{ font-size: 12px; color: #9a6700; margin-top: 4px; max-width: 240px; }}
+  .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: nowrap; }}
+  .badge {{ display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; white-space: nowrap; }}
+  .badge.on {{ background: #dafbe1; color: #116329; }}
+  .badge.warn {{ background: #fff8c5; color: #9a6700; }}
+  .badge.err {{ background: #ffebe9; color: #a40e26; }}
+  .badge.info {{ background: #ddf4ff; color: #0969da; }}
+  .badge.neutral {{ background: #eaeef2; color: #24292f; }}
+  .badge.muted {{ background: #f6f8fa; color: var(--muted); }}
+  .btn {{ display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: #f6f8fa; color: var(--text); font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; }}
+  .btn:hover {{ background: #eaeef2; }}
+  .btn.sm {{ padding: 4px 8px; font-size: 12px; }}
+  .btn.icon-btn {{ width: 30px; height: 28px; padding: 0; color: #24292f; }}
+  .btn.icon-btn.danger-ghost {{ color: var(--danger); }}
+  .btn.icon-btn.danger-ghost:hover {{ background: #ffebe9; border-color: #ffcecb; }}
+  .btn.primary {{ background: var(--primary); border-color: var(--primary); color: #fff; }}
+  .btn.primary:hover {{ filter: brightness(0.95); }}
+  .btn.danger {{ background: var(--danger); border-color: var(--danger); color: #fff; }}
+  .inline-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }}
+  .row-actions {{ display: flex; flex-wrap: nowrap; gap: 5px; align-items: center; }}
+  input[type="text"], input[type="number"], select {{ padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; background: #fff; color: var(--text); }}
+  input.readonly-port {{ background: #f6f8fa; color: var(--muted); cursor: not-allowed; }}
+  .alert {{ padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; border: 1px solid transparent; }}
+  .alert.ok {{ background: #dafbe1; border-color: #aceebb; color: #116329; }}
+  .alert.warn {{ background: #fff8c5; border-color: #d4a72c; color: #6f4f00; }}
+  .alert.err {{ background: #ffebe9; border-color: #ffcecb; color: #a40e26; }}
+  .preview-box {{ margin-top: 12px; padding: 12px; background: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px; }}
+  .hist-item {{ font-size: 12px; margin-bottom: 6px; }}
+  .field label {{ display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }}
+  .field input:not([type="checkbox"]), .field select {{ width: 100%; }}
+  .field input.invalid {{ border-color: var(--danger); box-shadow: 0 0 0 2px rgba(207, 34, 46, 0.12); }}
+  .modal-backdrop {{ position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }}
+  .modal-backdrop.open {{ display: flex; }}
+  .modal-box {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; width: 100%; max-width: 580px; padding: 18px; box-shadow: 0 18px 40px rgba(0,0,0,0.18); max-height: 92vh; overflow-y: auto; }}
+  .probe-box {{ background: #f6f8fa; border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }}
+  .host-port-row {{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }}
+  .port-auto-wrap {{ display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }}
+  .port-auto-wrap input[type="number"] {{ width: 92px; flex: 0 0 92px; }}
+  .auto-chk {{ display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text); cursor: pointer; white-space: nowrap; user-select: none; margin: 0; }}
+  .auto-chk input[type="checkbox"] {{ width: auto; flex: 0 0 auto; margin: 0; }}
+  .probe-status {{ font-size: 12px; margin-top: 8px; padding: 7px 10px; border-radius: 6px; display: none; }}
+  .probe-status.ok {{ display: block; background: #dafbe1; color: #116329; }}
+  .probe-status.err {{ display: block; background: #ffebe9; color: #a40e26; }}
+  .probe-status.info {{ display: block; background: #ddf4ff; color: #0969da; }}
+  .cand-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
+  .info-box {{ border: 1px solid #eaeef2; border-radius: 8px; padding: 10px 12px; background: #fafbfc; margin-bottom: 12px; display: none; }}
+  .info-box.visible {{ display: block; }}
+  .info-title {{ font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 8px; }}
+  .info-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; font-size: 12px; }}
+  .info-item span.k {{ color: var(--muted); }}
+  .info-item span.v {{ font-weight: 600; color: var(--text); }}
+  .override-group {{ display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }}
+  .override-chk {{ display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; user-select: none; }}
+  .override-input-wrap {{ padding-left: 22px; display: none; }}
+  .override-input-wrap.open {{ display: block; }}
+  @media (max-width: 820px) {{
+    table, thead, tbody, th, td, tr {{ display: block; }}
+    thead {{ display: none; }}
+    tr {{ border-bottom: 2px solid #eaeef2; padding: 8px 0; }}
+    td {{ border: none; padding: 4px 0; }}
+    .host-port-row {{ grid-template-columns: 1fr; }}
+    .info-grid {{ grid-template-columns: 1fr; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span></div>
+      <div class="inline-row">
+        <form method="post" action="/action" class="inline-row" style="margin:0;">
+          <input type="hidden" name="action" value="save_poll_interval">
+          <label class="sub-meta" for="poll_sec">Опрос (сек):</label>
+          <input id="poll_sec" type="number" name="poll_interval_sec" min="15" max="86400" value="{poll_sec}" style="width:90px;">
+          <button type="submit" class="btn">Сохранить</button>
+        </form>
+        <form method="post" action="/action" style="margin:0;">
+          <input type="hidden" name="action" value="poll_all">
+          <button type="submit" class="btn primary">Опросить сейчас</button>
+        </form>
+      </div>
+    </header>
+
+    {flash_html}
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Инстансы ({len(instances)})</h2>
+        <div class="inline-row">
+          <span class="sub-meta">Автоопрос каждые <b>{poll_sec}</b> с</span>
+          <button type="button" class="btn primary sm" onclick="openInstModal(null)">+ Добавить инстанс</button>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Инстанс</th>
+            <th>Тип</th>
+            <th>Режим</th>
+            <th>Home Assistant</th>
+            <th>Health state</th>
+            <th>Опрошен</th>
+            <th>Действия</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows_html}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>Перенос настроек с инстанса на инстанс (целиком)</h3>
+      </div>
+      <form method="post" action="/action" class="inline-row">
+        <input type="hidden" name="action" value="clone_preview">
+        <label class="sub-meta">Источник:</label>
+        <select name="source_id" required>{src_opts}</select>
+        <label class="sub-meta">Цель:</label>
+        <select name="target_id" required>{tgt_opts}</select>
+        <button type="submit" class="btn primary">Предпросмотр переноса</button>
+      </form>
+      {preview_html}
+      {hist_html}
+    </div>
+  </div>
+
+  <div id="instModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="instModalTitle">
+    <div class="modal-box">
+      <div class="card-head" style="margin-bottom:10px;">
+        <h3 id="instModalTitle">Добавить инстанс</h3>
+        <button type="button" class="btn sm" onclick="closeInstModal()" aria-label="Закрыть">&times;</button>
+      </div>
+
+      <form method="post" action="/action" id="instSaveForm">
+        <input type="hidden" name="action" value="save_instance">
+        <input type="hidden" id="fInstId" name="instance_id" value="">
+        <input type="hidden" id="fServiceType" name="service_type" value="">
+        <input type="hidden" name="browser_url_mode" value="1">
+        <input type="hidden" name="display_name_mode" value="1">
+
+        <div class="probe-box">
+          <div class="host-port-row">
+            <div class="field">
+              <label for="fHost">Хост (IP / URL / alias)</label>
+              <input type="text" id="fHost" name="host" placeholder="192.168.1.105 или ha.local" required oninput="handleHostInput()">
+            </div>
+            <div class="field">
+              <label for="fPort">Порт</label>
+              <div class="port-auto-wrap">
+                <input type="number" id="fPort" name="port" min="1" max="65535" placeholder="Авто" oninput="clearFieldErrors()">
+                <label class="auto-chk">
+                  <input type="checkbox" id="fAutoPort" name="auto_port" value="1" checked onchange="syncAutoPortUi()"> Авто
+                </label>
+              </div>
+            </div>
+          </div>
+          <div class="inline-row" style="margin-top:10px;justify-content:space-between;">
+            <span class="sub-meta" style="margin:0;">При включённом «Авто» проверяются порты 8098 и 8099</span>
+            <button type="button" id="probeBtn" class="btn" onclick="probeInstanceUrl()">Проверить /health</button>
+          </div>
+          <div id="probeStatus" class="probe-status"></div>
+        </div>
+
+        <div id="instInfoBox" class="info-box">
+          <div class="info-title">Информация</div>
+          <div class="info-grid" id="instInfoGrid"></div>
+        </div>
+
+        <div class="override-group">
+          <label class="override-chk">
+            <input type="checkbox" id="fUseBrowserUrl" name="use_browser_url" value="1" onchange="syncOverridesUi()">
+            Подмена URL для браузера
+          </label>
+          <div id="wrapBrowserUrl" class="override-input-wrap field">
+            <input type="text" id="fExternalUrl" name="external_url" placeholder="Например: http://stand-host:18098">
+          </div>
+
+          <label class="override-chk">
+            <input type="checkbox" id="fUseDisplayName" name="use_display_name" value="1" onchange="syncOverridesUi()">
+            Подмена отображаемого имени
+          </label>
+          <div id="wrapDisplayName" class="override-input-wrap field">
+            <input type="text" id="fDisplayName" name="display_name" placeholder="Своё название в списке">
+          </div>
+
+          <label class="override-chk" style="margin-top:2px;">
+            <input type="checkbox" id="fEnabled" name="enabled" value="1" checked>
+            Включён в опрос
+          </label>
+        </div>
+
+        <div class="inline-row" style="margin-top:14px;justify-content:flex-end;">
+          <button type="button" class="btn" onclick="closeInstModal()">Отмена</button>
+          <button type="submit" class="btn primary">Сохранить инстанс</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    var _isEditMode = false;
+
+    function splitHostPort(rawUrl) {{
+      var s = String(rawUrl || '').trim().replace(/\\/+$/, '');
+      if (!s) return {{ host: '', port: '' }};
+      var hasScheme = s.indexOf('://') !== -1;
+      try {{
+        var u = new URL(hasScheme ? s : ('http://' + s));
+        var h = hasScheme ? (u.protocol + '//' + u.hostname) : u.hostname;
+        return {{ host: h, port: u.port || '' }};
+      }} catch (e) {{
+        return {{ host: s, port: '' }};
+      }}
+    }}
+
+    function clearFieldErrors() {{
+      document.getElementById('fHost').classList.remove('invalid');
+      document.getElementById('fPort').classList.remove('invalid');
+    }}
+
+    function validateHostAndPortJs(hostVal, portVal, autoPort) {{
+      var h = String(hostVal || '').trim();
+      var p = String(portVal || '').trim();
+      if (!h) return {{ ok: false, field: 'fHost', msg: 'Введите IP, URL или алиас хоста.' }};
+      if (/\\s/.test(h)) return {{ ok: false, field: 'fHost', msg: 'Хост не должен содержать пробелы.' }};
+      if (/[?#\\@]/.test(h)) {{
+        return {{ ok: false, field: 'fHost', msg: 'Хост содержит недопустимые символы.' }};
+      }}
+      for (var i = 0; i < h.length; i++) {{
+        var cc = h.charCodeAt(i);
+        if (cc < 32 || cc > 126) {{
+          return {{ ok: false, field: 'fHost', msg: 'Хост должен содержать только латинские символы, цифры и точки.' }};
+        }}
+      }}
+      var cand = h.indexOf('://') !== -1 ? h : ('http://' + h);
+      var parsed;
+      try {{
+        parsed = new URL(cand);
+      }} catch (e) {{
+        return {{ ok: false, field: 'fHost', msg: 'Некорректный формат адреса хоста.' }};
+      }}
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {{
+        return {{ ok: false, field: 'fHost', msg: 'Поддерживаются только http:// и https://.' }};
+      }}
+      if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {{
+        return {{ ok: false, field: 'fHost', msg: 'Укажите только адрес хоста без пути и параметров.' }};
+      }}
+      var hn = parsed.hostname || '';
+      if (!hn) return {{ ok: false, field: 'fHost', msg: 'Не удалось распознать имя хоста или IP.' }};
+      if (/^[0-9.]+$/.test(hn)) {{
+        var octs = hn.split('.');
+        var validIp = octs.length === 4 && octs.every(function(o) {{
+          return /^\\d{{1,3}}$/.test(o) && Number(o) >= 0 && Number(o) <= 255;
+        }});
+        if (!validIp) return {{ ok: false, field: 'fHost', msg: 'Некорректный IPv4-адрес: ' + hn }};
+      }} else if (!/^\\[.+\\]$/.test(hn)) {{
+        var lblRe = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{{0,61}}[a-zA-Z0-9])?$/;
+        var lbls = hn.split('.');
+        if (hn.length > 253 || !lbls.every(function(l) {{ return lblRe.test(l); }})) {{
+          return {{ ok: false, field: 'fHost', msg: 'Некорректное имя хоста или алиас: ' + hn }};
+        }}
+      }}
+      if (p) {{
+        if (!/^\\d+$/.test(p) || Number(p) < 1 || Number(p) > 65535) {{
+          return {{ ok: false, field: 'fPort', msg: 'Порт должен быть целым числом от 1 до 65535.' }};
+        }}
+      }} else if (!autoPort && !parsed.port) {{
+        return {{ ok: false, field: 'fPort', msg: 'Укажите порт (1–65535) или включите галку «Авто».' }};
+      }}
+      return {{ ok: true }};
+    }}
+
+    function handleHostInput() {{
+      clearFieldErrors();
+      var hEl = document.getElementById('fHost');
+      var val = String(hEl.value || '').trim();
+      var m = val.match(/^([a-zA-Z]+:\\/\\/)?([^:\\/\\s]+):(\\d{{1,5}})(\\/.*)?$/);
+      if (m) {{
+        hEl.value = (m[1] || '') + m[2];
+        document.getElementById('fPort').value = m[3];
+        document.getElementById('fAutoPort').checked = false;
+        syncAutoPortUi();
+      }}
+    }}
+
+    function syncAutoPortUi() {{
+      var autoChk = document.getElementById('fAutoPort');
+      var portEl = document.getElementById('fPort');
+      portEl.readOnly = !!autoChk.checked;
+      portEl.classList.toggle('readonly-port', !!autoChk.checked);
+      if (autoChk.checked) {{
+        portEl.placeholder = 'Авто';
+      }} else {{
+        portEl.placeholder = '8098';
+      }}
+    }}
+
+    function syncOverridesUi() {{
+      var useUrl = document.getElementById('fUseBrowserUrl').checked;
+      var useName = document.getElementById('fUseDisplayName').checked;
+      document.getElementById('wrapBrowserUrl').classList.toggle('open', useUrl);
+      document.getElementById('wrapDisplayName').classList.toggle('open', useName);
+      if (!useUrl) document.getElementById('fExternalUrl').value = '';
+      if (!useName) document.getElementById('fDisplayName').value = '';
+    }}
+
+    function setProbeStatus(cls, text, candidates) {{
+      var el = document.getElementById('probeStatus');
+      el.className = 'probe-status' + (cls ? ' ' + cls : '');
+      el.innerHTML = '';
+      if (text) {{
+        var span = document.createElement('div');
+        span.textContent = text;
+        el.appendChild(span);
+      }}
+      if (candidates && candidates.length > 1) {{
+        var row = document.createElement('div');
+        row.className = 'cand-row';
+        candidates.forEach(function(cand) {{
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn sm';
+          var label = (cand.appliance_type === 'recuperator' || cand.service_type === 'ventilation') ? 'Prana' : 'Smart-IC';
+          b.textContent = label + ' :' + cand.port + (cand.display_name ? (' (' + cand.display_name + ')') : '');
+          b.onclick = function() {{
+            applyProbeCandidate(cand);
+            setProbeStatus('ok', 'Выбран: ' + b.textContent);
+          }};
+          row.appendChild(b);
+        }});
+        el.appendChild(row);
+      }}
+    }}
+
+    function renderInfoBox(info) {{
+      var box = document.getElementById('instInfoBox');
+      var grid = document.getElementById('instInfoGrid');
+      if (!info) {{
+        box.classList.remove('visible');
+        grid.innerHTML = '';
+        return;
+      }}
+      var items = [];
+      if (info.instance_id) items.push(['ID', info.instance_id]);
+      if (info.service_type || info.appliance_type) {{
+        var isRec = info.appliance_type === 'recuperator' || info.service_type === 'ventilation';
+        items.push(['Тип', isRec ? 'Рекуператор (prana)' : 'Кондиционер (smart-ic)']);
+      }}
+      if (info.version) items.push(['Версия', 'v' + info.version]);
+      if (info.sandbox === true || info.sandbox === 1) items.push(['Режим', 'Песочница']);
+      else if (info.sandbox === false || info.sandbox === 0) items.push(['Режим', 'Боевой']);
+      if (info.ha_ok === true || info.ha_ok === 1) items.push(['Home Assistant', 'Подключён']);
+      else if (info.ha_ok === false || info.ha_ok === 0) items.push(['Home Assistant', 'Нет связи']);
+      if (info.instance_name) items.push(['Имя из /health', info.instance_name]);
+      if (info.host_id) items.push(['Host ID', info.host_id]);
+      if (info.instance_uuid) items.push(['Instance UUID', info.instance_uuid]);
+
+      if (!items.length) {{
+        box.classList.remove('visible');
+        grid.innerHTML = '';
+        return;
+      }}
+      grid.innerHTML = '';
+      items.forEach(function(pair) {{
+        var div = document.createElement('div');
+        div.className = 'info-item';
+        var k = document.createElement('span');
+        k.className = 'k';
+        k.textContent = pair[0] + ': ';
+        var v = document.createElement('span');
+        v.className = 'v';
+        v.textContent = pair[1];
+        div.appendChild(k);
+        div.appendChild(v);
+        grid.appendChild(div);
+      }});
+      box.classList.add('visible');
+    }}
+
+    function applyProbeCandidate(data) {{
+      if (!data) return;
+      if (!_isEditMode && data.suggested_id) {{
+        document.getElementById('fInstId').value = data.suggested_id;
+      }}
+      if (data.service_type) {{
+        document.getElementById('fServiceType').value = data.service_type;
+      }}
+      if (data.port) {{
+        document.getElementById('fPort').value = data.port;
+      }}
+      renderInfoBox({{
+        instance_id: _isEditMode ? document.getElementById('fInstId').value : (data.suggested_id || ''),
+        service_type: data.service_type,
+        appliance_type: data.appliance_type,
+        version: data.version,
+        sandbox: data.sandbox,
+        ha_ok: data.ha_ok,
+        instance_name: data.instance_name || data.display_name || '',
+        host_id: data.host_id || '',
+        instance_uuid: data.instance_uuid || ''
+      }});
+    }}
+
+    function openInstModal(btnOrData) {{
+      var data = null;
+      if (btnOrData && btnOrData.getAttribute) {{
+        try {{ data = JSON.parse(btnOrData.getAttribute('data-inst') || 'null'); }} catch (e) {{ data = null; }}
+      }} else if (btnOrData && typeof btnOrData === 'object') {{
+        data = btnOrData;
+      }}
+      _isEditMode = !!(data && data.instance_id);
+      document.getElementById('instModalTitle').textContent = _isEditMode ? ('Редактирование: ' + data.instance_id) : 'Добавить инстанс';
+      document.getElementById('fInstId').value = _isEditMode ? data.instance_id : '';
+      document.getElementById('fServiceType').value = _isEditMode ? (data.effective_type || data.service_type || 'ac') : '';
+
+      var hp = _isEditMode ? splitHostPort(data.internal_url || '') : {{ host: '', port: '' }};
+      document.getElementById('fHost').value = hp.host;
+      document.getElementById('fPort').value = hp.port;
+      document.getElementById('fAutoPort').checked = !_isEditMode;
+      syncAutoPortUi();
+
+      var extUrl = _isEditMode ? (data.external_url || '') : '';
+      document.getElementById('fUseBrowserUrl').checked = !!extUrl;
+      document.getElementById('fExternalUrl').value = extUrl;
+
+      var customName = '';
+      if (_isEditMode) {{
+        var dName = String(data.display_name || '').trim();
+        var sName = String(data.snap_instance_name || '').trim();
+        if (dName && dName !== data.instance_id && dName !== sName) {{
+          customName = dName;
+        }}
+      }}
+      document.getElementById('fUseDisplayName').checked = !!customName;
+      document.getElementById('fDisplayName').value = customName;
+      syncOverridesUi();
+
+      document.getElementById('fEnabled').checked = _isEditMode ? !!data.enabled : true;
+
+      if (_isEditMode) {{
+        renderInfoBox({{
+          instance_id: data.instance_id,
+          service_type: data.effective_type || data.service_type,
+          appliance_type: data.appliance_type,
+          version: data.version,
+          sandbox: data.online ? data.sandbox : null,
+          ha_ok: data.online ? data.ha_ok : null,
+          instance_name: data.snap_instance_name || data.effective_name || ''
+        }});
+      }} else {{
+        renderInfoBox(null);
+      }}
+
+      clearFieldErrors();
+      setProbeStatus('', '');
+      document.getElementById('instModal').classList.add('open');
+      setTimeout(function() {{
+        document.getElementById('fHost').focus();
+      }}, 30);
+    }}
+
+    function closeInstModal() {{
+      document.getElementById('instModal').classList.remove('open');
+    }}
+
+    async function probeInstanceUrl() {{
+      clearFieldErrors();
+      var hostVal = (document.getElementById('fHost').value || '').trim();
+      var portVal = (document.getElementById('fPort').value || '').trim();
+      var autoPort = !!document.getElementById('fAutoPort').checked;
+      var v = validateHostAndPortJs(hostVal, portVal, autoPort);
+      if (!v.ok) {{
+        document.getElementById(v.field).classList.add('invalid');
+        document.getElementById(v.field).focus();
+        setProbeStatus('err', v.msg);
+        return;
+      }}
+      var btn = document.getElementById('probeBtn');
+      btn.disabled = true;
+      setProbeStatus('info', autoPort ? 'Поиск инстанса на портах 8098 / 8099...' : 'Проверка соединения...');
+      try {{
+        var resp = await fetch('/api/v1/instances/probe', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ host: hostVal, port: portVal, auto_port: autoPort }})
+        }});
+        var data = await resp.json();
+        if (!data || !data.ok) {{
+          setProbeStatus('err', (data && data.error) ? data.error : 'Инстанс не ответил на /health.');
+          return;
+        }}
+        applyProbeCandidate(data);
+        if (data.multiple && data.candidates && data.candidates.length > 1) {{
+          setProbeStatus('ok', 'Найдено несколько контуров на одном хосте — выберите нужный:', data.candidates);
+        }} else {{
+          var parts = ['Найден: ' + (data.display_name || data.suggested_id)];
+          if (data.port) parts.push('порт ' + data.port);
+          if (data.version) parts.push('v' + data.version);
+          setProbeStatus('ok', parts.join(' · '));
+        }}
+      }} catch (err) {{
+        setProbeStatus('err', 'Ошибка запроса проверки: ' + err);
+      }} finally {{
+        btn.disabled = false;
+      }}
+    }}
+
+    document.getElementById('instSaveForm').addEventListener('submit', function(ev) {{
+      clearFieldErrors();
+      var hostVal = (document.getElementById('fHost').value || '').trim();
+      var portVal = (document.getElementById('fPort').value || '').trim();
+      var autoPort = !!document.getElementById('fAutoPort').checked;
+      var v = validateHostAndPortJs(hostVal, portVal, autoPort);
+      if (!v.ok) {{
+        ev.preventDefault();
+        document.getElementById(v.field).classList.add('invalid');
+        document.getElementById(v.field).focus();
+        setProbeStatus('err', v.msg);
+      }}
+    }});
+    document.getElementById('instModal').addEventListener('click', function(ev) {{
+      if (ev.target === this) closeInstModal();
+    }});
+    document.addEventListener('keydown', function(ev) {{
+      if (ev.key === 'Escape') closeInstModal();
+    }});
+
+    var _initEdit = {init_edit_json};
+    if (_initEdit && _initEdit.instance_id) {{
+      openInstModal(_initEdit);
+    }}
+  </script>
+</body>
+</html>
+"""
+# BUILD_END: bld-20261227T1529Z-845399cd | src/web_ui.py | fix modal host/port grid layout and add client-side host/port validator

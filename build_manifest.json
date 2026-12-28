@@ -1,0 +1,15 @@
+{
+  "build_id": "bld-20261228T0710Z-a1b2c3d4",
+  "version": "0.2.5",
+  "branch": "main",
+  "commit_message": "bld-20261228T0710Z-a1b2c3d4: v0.2.5 initialize repository infra (README, CHANGELOG, deploy_build.ps1, CI gate, snapshot workflow)",
+  "files": [
+    "README.md",
+    "CHANGELOG.md",
+    "deploy_build.ps1",
+    ".github/workflows/deploy.yml",
+    ".github/workflows/sync-notebook-snapshot.yml",
+    "build_manifest.json"
+  ],
+  "post_deploy": ""
+}
