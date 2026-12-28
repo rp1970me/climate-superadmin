@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/runner.py
+# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | src/runner.py
 import json
 import signal
 import threading
@@ -9,7 +9,7 @@ from typing import Any
 
 from cloner import apply_clone, preview_clone
 from config import APP_VERSION, DEFAULT_POLL_INTERVAL_SEC, SUPERADMIN_DB_PATH, SUPERADMIN_HOST, SUPERADMIN_PORT
-from poller import normalize_instance_url, pair_instance_controller, poll_all_instances, poll_instance, probe_instance_auto, request_instance_handoff, suggest_instance_id, validate_host_port
+from poller import discover_host_instances, normalize_instance_url, pair_instance_controller, poll_all_instances, poll_instance, probe_instance, probe_instance_auto, request_instance_handoff, suggest_instance_id, validate_host_port
 from storage import SuperadminStore
 from web_ui import render_dashboard_page
 
@@ -100,6 +100,30 @@ def dispatch_http_request(
         )
         return _json_response(res, status_code=200)
 
+    if clean_path == "/api/v1/ha_hosts/discover" and m == "POST":
+        try:
+            payload = json.loads(body_text) if body_text.strip() else {}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(payload, dict):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        ha_id = str(payload.get("ha_id") or "").strip()
+        ha_host = store.get_ha_host(ha_id) if ha_id else None
+        if ha_id and not ha_host:
+            return _json_response({"ok": False, "error": f"HA-хост '{ha_id}' не найден."}, status_code=404)
+        if ha_host is None:
+            ha_host = {
+                "ha_id": "",
+                "ha_url": str(payload.get("ha_url") or "").strip(),
+                "browser_url": str(payload.get("browser_url") or "").strip(),
+            }
+        res = discover_host_instances(
+            ha_host,
+            probe_ports=store.get_probe_ports(),
+            existing_instances=store.list_instances(),
+        )
+        return _json_response(res, status_code=200 if res.get("ok") else 400)
+
     if clean_path == "/api/v1/poll" and m == "POST":
         res = poll_all_instances(store)
         return _json_response({"ok": True, "polled": len(res), "results": res})
@@ -145,6 +169,7 @@ def dispatch_http_request(
             flash_msg=str(q.get("msg") or ""),
             flash_level=str(q.get("lvl") or "ok"),
             edit_inst=edit_inst,
+            discover_ha_id=str(q.get("discover_ha_id") or "").strip(),
         )
         return _html_response(page)
 
@@ -361,8 +386,72 @@ def dispatch_http_request(
                     browser_url=str(form.get("browser_url") or "").strip(),
                 )
                 msg = f"HA-хост '{saved_ha['ha_id']}' сохранён."
+                if str(form.get("auto_discover") or "") in ("1", "true", "on"):
+                    qs = urllib.parse.urlencode({"tab": "main", "discover_ha_id": saved_ha["ha_id"], "msg": msg, "lvl": "ok"})
+                    return _redirect(f"/?{qs}")
             except Exception as exc:
                 msg, lvl = f"Ошибка сохранения HA-хоста: {exc}", "err"
+        elif act == "attach_host_instances":
+            ha_id = str(form.get("ha_id") or "").strip()
+            ha_host = store.get_ha_host(ha_id)
+            if not ha_host:
+                msg, lvl = f"HA-хост '{ha_id}' не найден.", "err"
+            else:
+                raw_sel = str(form.get("selected_candidates_json") or "").strip()
+                try:
+                    candidates = json.loads(raw_sel) if raw_sel else []
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    candidates = []
+                if not isinstance(candidates, list) or not candidates:
+                    msg, lvl = "Не выбрано ни одного инстанса для присоединения.", "warn"
+                else:
+                    existing_list = store.list_instances()
+                    existing_ids = {str(i.get("instance_id") or "") for i in existing_list}
+                    existing_uuids = {str(i.get("instance_uuid") or "").strip() for i in existing_list if str(i.get("instance_uuid") or "").strip()}
+                    existing_urls = {str(i.get("internal_url") or "").strip().rstrip("/") for i in existing_list}
+                    added_cnt = 0
+                    skipped_cnt = 0
+                    for cand in candidates:
+                        if not isinstance(cand, dict):
+                            continue
+                        int_url = normalize_instance_url(str(cand.get("internal_url") or ""))
+                        if not int_url:
+                            continue
+                        pdata = probe_instance(int_url, existing_ids=existing_ids)
+                        if not pdata.get("ok"):
+                            pdata = cand
+                        uuid_val = str(pdata.get("instance_uuid") or cand.get("instance_uuid") or "").strip()
+                        if (uuid_val and uuid_val in existing_uuids) or (int_url.rstrip("/") in existing_urls):
+                            skipped_cnt += 1
+                            continue
+                        stype = str(pdata.get("service_type") or cand.get("service_type") or "ac")
+                        dname = str(pdata.get("display_name") or cand.get("display_name") or "").strip()
+                        iid = suggest_instance_id(int_url, display_name=dname, service_type=stype, existing_ids=existing_ids)
+                        ext_url = normalize_instance_url(str(cand.get("external_url") or cand.get("suggested_external_url") or ""))
+                        saved_inst = store.upsert_instance(
+                            instance_id=iid,
+                            display_name=dname or iid,
+                            service_type=stype,
+                            internal_url=int_url,
+                            external_url=ext_url,
+                            enabled=True,
+                            ha_id=ha_id,
+                            instance_uuid=uuid_val,
+                            host_id=str(pdata.get("host_id") or cand.get("host_id") or ""),
+                            runtime_mode=str(pdata.get("runtime_mode") or cand.get("runtime_mode") or ""),
+                        )
+                        snap = poll_instance(saved_inst, store=store)
+                        store.save_poll_snapshot(snap)
+                        existing_ids.add(iid)
+                        existing_urls.add(int_url.rstrip("/"))
+                        if uuid_val:
+                            existing_uuids.add(uuid_val)
+                        added_cnt += 1
+                    msg = f"К хосту '{ha_id}' присоединено инстансов: {added_cnt}."
+                    if skipped_cnt:
+                        msg += f" Пропущено (уже добавлены): {skipped_cnt}."
+                    if added_cnt == 0 and skipped_cnt > 0:
+                        lvl = "warn"
         elif act == "delete_ha_host":
             ha_id = str(form.get("ha_id") or "").strip()
             if store.delete_ha_host(ha_id):
@@ -477,4 +566,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/runner.py | add /handoff route, Settings/System tab actions, ha_hosts CRUD, and controller pairing
+# BUILD_END: bld-20261228T1648Z-8a3f2d1c | src/runner.py | add /api/v1/ha_hosts/discover and attach_host_instances action

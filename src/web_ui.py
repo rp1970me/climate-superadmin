@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/web_ui.py
+# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -144,6 +144,7 @@ def render_dashboard_page(
     clone_src: str = "",
     clone_tgt: str = "",
     edit_inst: dict[str, Any] | None = None,
+    discover_ha_id: str = "",
 ) -> str:
     instances = store.list_instances_with_snapshots()
     ha_hosts = store.list_ha_hosts()
@@ -295,11 +296,14 @@ def render_dashboard_page(
           <td class="mono">{html.escape(str(h.get("ha_url") or ""))}</td>
           <td class="mono">{html.escape(str(h.get("browser_url") or "—"))}</td>
           <td>
-            <form method="post" action="/action" style="margin:0;" onsubmit="return confirm('Удалить HA-хост?');">
-              <input type="hidden" name="action" value="delete_ha_host">
-              <input type="hidden" name="ha_id" value="{html.escape(str(h["ha_id"]), quote=True)}">
-              <button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить HA-хост" aria-label="Удалить HA-хост">{_ICON_DELETE}</button>
-            </form>
+            <div class="row-actions">
+              <button type="button" class="btn sm primary" onclick="openHostDiscoverModal(this)" data-ha-id="{html.escape(str(h["ha_id"]), quote=True)}" data-ha-name="{html.escape(str(h.get("name") or h["ha_id"]), quote=True)}">Найти инстансы</button>
+              <form method="post" action="/action" style="margin:0;" onsubmit="return confirm('Удалить HA-хост?');">
+                <input type="hidden" name="action" value="delete_ha_host">
+                <input type="hidden" name="ha_id" value="{html.escape(str(h["ha_id"]), quote=True)}">
+                <button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить HA-хост" aria-label="Удалить HA-хост">{_ICON_DELETE}</button>
+              </form>
+            </div>
           </td>
         </tr>"""
         for h in ha_hosts
@@ -646,13 +650,37 @@ def render_dashboard_page(
           <label for="fHaUrl">Внутренний URL Home Assistant</label>
           <input type="text" id="fHaUrl" name="ha_url" placeholder="http://homeassistant.local:8123" required>
         </div>
-        <div class="field" style="margin-bottom:12px;">
+        <div class="field" style="margin-bottom:10px;">
           <label for="fHaBrowserUrl">URL для браузера (опционально)</label>
           <input type="text" id="fHaBrowserUrl" name="browser_url" placeholder="http://ha.local:8123">
         </div>
+        <label class="override-chk" style="margin-bottom:12px;">
+          <input type="checkbox" name="auto_discover" value="1" checked>
+          Сразу найти и предложить инстансы на этом хосте
+        </label>
         <div class="inline-row" style="justify-content:flex-end;">
           <button type="button" class="btn" onclick="closeHaHostModal()">Отмена</button>
           <button type="submit" class="btn primary">Сохранить HA-хост</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="hostDiscoverModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-box" style="max-width:640px;">
+      <div class="card-head" style="margin-bottom:10px;">
+        <h3 id="hostDiscoverTitle">Поиск инстансов на хосте</h3>
+        <button type="button" class="btn sm" onclick="closeHostDiscoverModal()" aria-label="Закрыть">&times;</button>
+      </div>
+      <div id="hostDiscoverStatus" class="probe-status info" style="display:block;">Сканирование портов...</div>
+      <form method="post" action="/action" id="hostDiscoverForm" style="margin-top:12px;">
+        <input type="hidden" name="action" value="attach_host_instances">
+        <input type="hidden" id="fDiscoverHaId" name="ha_id" value="">
+        <input type="hidden" id="fSelectedCandidatesJson" name="selected_candidates_json" value="[]">
+        <div id="hostDiscoverList" style="display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto;"></div>
+        <div class="inline-row" style="margin-top:14px;justify-content:flex-end;">
+          <button type="button" class="btn" onclick="closeHostDiscoverModal()">Отмена</button>
+          <button type="submit" id="hostAttachBtn" class="btn primary" disabled>Присоединить выбранные</button>
         </div>
       </form>
     </div>
@@ -1024,12 +1052,138 @@ def render_dashboard_page(
       if (ev.key === 'Escape') closeInstModal();
     }});
 
+    var _discoveredCandidates = [];
+
+    function closeHostDiscoverModal() {{
+      document.getElementById('hostDiscoverModal').classList.remove('open');
+    }}
+
+    function syncDiscoverAttachBtn() {{
+      var chks = document.querySelectorAll('.discover-cand-chk:not(:disabled):checked');
+      document.getElementById('hostAttachBtn').disabled = (chks.length === 0);
+    }}
+
+    async function openHostDiscoverModal(btnOrId, optName) {{
+      var haId = '';
+      var haName = '';
+      if (btnOrId && btnOrId.getAttribute) {{
+        haId = btnOrId.getAttribute('data-ha-id') || '';
+        haName = btnOrId.getAttribute('data-ha-name') || haId;
+      }} else {{
+        haId = String(btnOrId || '');
+        haName = String(optName || haId);
+      }}
+      if (!haId) return;
+      document.getElementById('fDiscoverHaId').value = haId;
+      document.getElementById('hostDiscoverTitle').textContent = 'Поиск инстансов: ' + haName;
+      var st = document.getElementById('hostDiscoverStatus');
+      var listEl = document.getElementById('hostDiscoverList');
+      st.className = 'probe-status info';
+      st.style.display = 'block';
+      st.textContent = 'Сканирование портов fastprobe...';
+      listEl.innerHTML = '';
+      _discoveredCandidates = [];
+      document.getElementById('hostAttachBtn').disabled = true;
+      document.getElementById('hostDiscoverModal').classList.add('open');
+
+      try {{
+        var resp = await fetch('/api/v1/ha_hosts/discover', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ ha_id: haId }})
+        }});
+        var data = await resp.json();
+        if (!data || !data.ok) {{
+          st.className = 'probe-status err';
+          st.textContent = (data && data.error) ? data.error : 'Ошибка сканирования хоста.';
+          return;
+        }}
+        var portsStr = (data.ports_checked || []).join(', ');
+        _discoveredCandidates = data.found || [];
+        if (!_discoveredCandidates.length) {{
+          st.className = 'probe-status err';
+          st.textContent = 'На хосте ' + (data.host_base || '') + ' не найдено ни одного инстанса (порты: ' + portsStr + ').';
+          return;
+        }}
+        st.className = 'probe-status ok';
+        st.textContent = 'Найдено инстансов: ' + _discoveredCandidates.length + ' (порты: ' + portsStr + ')';
+
+        _discoveredCandidates.forEach(function(c, idx) {{
+          var row = document.createElement('label');
+          row.style.cssText = 'display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid #d8dee4;border-radius:8px;background:#fafbfc;cursor:pointer;';
+          var chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'discover-cand-chk';
+          chk.value = String(idx);
+          chk.style.marginTop = '3px';
+          if (c.already_added) {{
+            chk.disabled = true;
+            chk.checked = false;
+          }} else {{
+            chk.checked = true;
+          }}
+          chk.onchange = syncDiscoverAttachBtn;
+
+          var info = document.createElement('div');
+          info.style.flex = '1';
+          var title = document.createElement('div');
+          title.style.fontWeight = '600';
+          var isRec = (c.appliance_type === 'recuperator' || c.service_type === 'ventilation');
+          var typeLbl = isRec ? 'Prana' : 'Smart-IC';
+          title.textContent = (c.display_name || c.instance_name || typeLbl) + ' · ' + typeLbl + ' :' + (c.port || '');
+          if (c.version) title.textContent += ' · v' + c.version;
+          if (c.already_added) {{
+            var badge = document.createElement('span');
+            badge.className = 'badge muted';
+            badge.style.marginLeft = '8px';
+            badge.textContent = 'Уже добавлен (' + (c.existing_instance_id || '') + ')';
+            title.appendChild(badge);
+          }}
+
+          var meta = document.createElement('div');
+          meta.className = 'sub-meta';
+          var mParts = [c.internal_url || ''];
+          if (c.suggested_external_url) mParts.push('браузер: ' + c.suggested_external_url);
+          if (c.instance_uuid) mParts.push('UUID: ' + c.instance_uuid.slice(0, 8) + '...');
+          meta.textContent = mParts.join(' · ');
+
+          info.appendChild(title);
+          info.appendChild(meta);
+          row.appendChild(chk);
+          row.appendChild(info);
+          listEl.appendChild(row);
+        }});
+        syncDiscoverAttachBtn();
+      }} catch (err) {{
+        st.className = 'probe-status err';
+        st.textContent = 'Ошибка запроса сканирования: ' + err;
+      }}
+    }}
+
+    document.getElementById('hostDiscoverForm').addEventListener('submit', function(ev) {{
+      var chks = document.querySelectorAll('.discover-cand-chk:not(:disabled):checked');
+      var picked = [];
+      chks.forEach(function(ch) {{
+        var idx = Number(ch.value);
+        if (_discoveredCandidates[idx]) picked.push(_discoveredCandidates[idx]);
+      }});
+      if (!picked.length) {{
+        ev.preventDefault();
+        return;
+      }}
+      document.getElementById('fSelectedCandidatesJson').value = JSON.stringify(picked);
+    }});
+
     var _initEdit = {init_edit_json};
     if (_initEdit && _initEdit.instance_id) {{
       openInstModal(_initEdit);
+    }}
+    var _initDiscoverHaId = {json.dumps(str(discover_ha_id or ""), ensure_ascii=False)};
+    if (_initDiscoverHaId) {{
+      openHostDiscoverModal(_initDiscoverHaId, _initDiscoverHaId);
     }}
   </script>
 </body>
 </html>
 """
-# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/web_ui.py | add Settings (fastprobe ports), System (Ed25519 + CIDRs), HA-host modal, pairing modal, and handoff links
+# BUILD_END: bld-20261228T1648Z-8a3f2d1c | src/web_ui.py | add host-level instance discovery and bulk attach modal

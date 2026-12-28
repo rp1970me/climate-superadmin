@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | tests/test_superadmin.py
+# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -590,6 +590,96 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertEqual(self.store.get_instance("ic-1")["ha_id"], "")
 
 
+    def test_v031_host_discover_and_attach_instances(self) -> None:
+        import urllib.parse
+        import poller
+        import runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SuperadminStore(str(Path(tmp) / "sa.db"))
+            try:
+                store.upsert_ha_host(
+                    ha_id="sandbox-host",
+                    name="Песочница",
+                    ha_url="http://host.docker.internal:8123",
+                    browser_url="http://localhost:8123",
+                )
+                store.set_probe_ports("8098, 18098, 8099")
+                # Already added instance on 8098
+                store.upsert_instance(
+                    instance_id="smart-ic-existing",
+                    display_name="Existing",
+                    service_type="ac",
+                    internal_url="http://host.docker.internal:8098",
+                    instance_uuid="uuid-existing-8098",
+                )
+
+                def _fake_probe(url, *, existing_ids=None, timeout=5.0):
+                    if url.endswith(":8098"):
+                        return {
+                            "ok": True,
+                            "internal_url": "http://host.docker.internal:8098",
+                            "port": 8098,
+                            "service_type": "ac",
+                            "appliance_type": "air_conditioner",
+                            "display_name": "Smart-IC 1",
+                            "instance_uuid": "uuid-existing-8098",
+                            "host_id": "h-1",
+                            "version": "2.0.56",
+                        }
+                    if url.endswith(":18098"):
+                        return {
+                            "ok": True,
+                            "internal_url": "http://host.docker.internal:18098",
+                            "port": 18098,
+                            "service_type": "ac",
+                            "appliance_type": "air_conditioner",
+                            "display_name": "Smart-IC 2",
+                            "instance_uuid": "uuid-new-18098",
+                            "host_id": "h-1",
+                            "version": "2.0.56",
+                        }
+                    return {"ok": False, "error": "refused"}
+
+                with unittest.mock.patch.object(poller, "probe_instance", side_effect=_fake_probe):
+                    res_disc = runner.dispatch_http_request(
+                        store,
+                        "POST",
+                        "/api/v1/ha_hosts/discover",
+                        body_text=json.dumps({"ha_id": "sandbox-host"}),
+                    )
+                self.assertEqual(res_disc["statusCode"], 200)
+                disc_data = json.loads(res_disc["body"])
+                self.assertTrue(disc_data["ok"])
+                self.assertEqual(len(disc_data["found"]), 2)
+                by_port = {c["port"]: c for c in disc_data["found"]}
+                self.assertTrue(by_port[8098]["already_added"])
+                self.assertEqual(by_port[8098]["existing_instance_id"], "smart-ic-existing")
+                self.assertFalse(by_port[18098]["already_added"])
+                self.assertEqual(by_port[18098]["suggested_external_url"], "http://localhost:18098")
+
+                # Attach the new instance via form action
+                cand_payload = json.dumps([by_port[18098]])
+                form_body = urllib.parse.urlencode({
+                    "action": "attach_host_instances",
+                    "ha_id": "sandbox-host",
+                    "selected_candidates_json": cand_payload,
+                })
+                with unittest.mock.patch.object(runner, "probe_instance", side_effect=_fake_probe):
+                    with unittest.mock.patch.object(runner, "poll_instance", return_value={"instance_id": "x", "online": True, "health_state": "healthy"}):
+                        res_att = runner.dispatch_http_request(store, "POST", "/action", body_text=form_body)
+                self.assertEqual(res_att["statusCode"], 303)
+                all_insts = store.list_instances()
+                self.assertEqual(len(all_insts), 2)
+                new_inst = next(i for i in all_insts if i["instance_id"] != "smart-ic-existing")
+                self.assertEqual(new_inst["ha_id"], "sandbox-host")
+                self.assertEqual(new_inst["internal_url"], "http://host.docker.internal:18098")
+                self.assertEqual(new_inst["external_url"], "http://localhost:18098")
+                self.assertEqual(new_inst["instance_uuid"], "uuid-new-18098")
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261228T0825Z-7d9e3a1b | tests/test_superadmin.py | add v0.3.0 tests for Settings fastprobe, System Ed25519/CIDRs, ha_hosts, and handoff
+# BUILD_END: bld-20261228T1648Z-8a3f2d1c | tests/test_superadmin.py | add v0.3.1 host-level instance discovery and bulk attach tests

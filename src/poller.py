@@ -1,4 +1,5 @@
-# FILE_BUILD: bld-20261228T0825Z-7d9e3a1b | src/poller.py
+# FILE_BUILD: bld-20261228T1648Z-8a3f2d1c | src/poller.py
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import re
@@ -381,6 +382,77 @@ def probe_instance_auto(
     }
 
 
+def discover_host_instances(
+    ha_host: dict[str, Any],
+    *,
+    probe_ports: list[int] | tuple[int, ...] | None = None,
+    existing_instances: list[dict[str, Any]] | None = None,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    raw_ha_url = str(ha_host.get("ha_url") or "").strip()
+    raw_browser_url = str(ha_host.get("browser_url") or "").strip()
+    norm_ha = normalize_instance_url(raw_ha_url) or normalize_instance_url(raw_browser_url)
+    if not norm_ha:
+        return {"ok": False, "error": "У HA-хоста не задан корректный URL."}
+
+    parsed_ha = urllib.parse.urlparse(norm_ha)
+    if not parsed_ha.hostname:
+        return {"ok": False, "error": "Не удалось извлечь имя хоста из URL HA-хоста."}
+    host_base = f"{parsed_ha.scheme}://{parsed_ha.hostname}"
+
+    browser_base = ""
+    if raw_browser_url:
+        norm_br = normalize_instance_url(raw_browser_url)
+        if norm_br:
+            pb = urllib.parse.urlparse(norm_br)
+            if pb.hostname and pb.hostname != parsed_ha.hostname:
+                browser_base = f"{pb.scheme}://{pb.hostname}"
+
+    ports = [int(p) for p in (probe_ports or DEFAULT_INSTANCE_PORTS) if 1 <= int(p) <= 65535]
+    if not ports:
+        ports = list(DEFAULT_INSTANCE_PORTS)
+
+    existing_list = existing_instances or []
+    existing_ids = {str(i.get("instance_id") or "") for i in existing_list if i.get("instance_id")}
+    by_uuid = {
+        str(i.get("instance_uuid") or "").strip(): str(i.get("instance_id") or "")
+        for i in existing_list
+        if str(i.get("instance_uuid") or "").strip()
+    }
+    by_url = {
+        str(i.get("internal_url") or "").strip().rstrip("/"): str(i.get("instance_id") or "")
+        for i in existing_list
+        if str(i.get("internal_url") or "").strip()
+    }
+
+    def _probe_port(p_num: int) -> dict[str, Any] | None:
+        res = probe_instance(f"{host_base}:{p_num}", existing_ids=existing_ids, timeout=timeout)
+        if not res.get("ok"):
+            return None
+        int_url = str(res.get("internal_url") or "").rstrip("/")
+        uuid_val = str(res.get("instance_uuid") or "").strip()
+        ex_id = (by_uuid.get(uuid_val) if uuid_val else "") or by_url.get(int_url, "")
+        ext_url = f"{browser_base}:{p_num}" if browser_base else ""
+        res["already_added"] = bool(ex_id)
+        res["existing_instance_id"] = ex_id
+        res["suggested_external_url"] = ext_url
+        return res
+
+    found: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=min(8, len(ports))) as pool:
+        for item in pool.map(_probe_port, ports):
+            if item is not None:
+                found.append(item)
+
+    return {
+        "ok": True,
+        "ha_id": str(ha_host.get("ha_id") or ""),
+        "host_base": host_base,
+        "ports_checked": ports,
+        "found": found,
+    }
+
+
 def build_controller_auth_headers(store: SuperadminStore | None, inst: dict[str, Any] | None) -> dict[str, str]:
     if store is None or not inst:
         return {}
@@ -568,4 +640,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261228T0825Z-7d9e3a1b | src/poller.py | add Ed25519 signing, fastprobe custom ports, controller pairing, and browser handoff
+# BUILD_END: bld-20261228T1648Z-8a3f2d1c | src/poller.py | add parallel discover_host_instances for HA hosts using fastprobe ports
