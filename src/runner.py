@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/runner.py
+# FILE_BUILD: bld-20261229T1320Z-6b2e8a4d | src/runner.py
 import json
 import signal
 import threading
@@ -201,6 +201,9 @@ def dispatch_http_request(
         if tab not in ("main", "hosts", "settings"):
             tab = "main"
         filter_ha_id = str(q.get("ha_id") or "").strip()
+        filter_service_type = str(q.get("service_type") or "").strip().lower()
+        if filter_service_type not in ("ac", "ventilation"):
+            filter_service_type = ""
         page = render_dashboard_page(
             store,
             active_tab=tab,
@@ -209,6 +212,7 @@ def dispatch_http_request(
             edit_inst=edit_inst,
             discover_ha_id=str(q.get("discover_ha_id") or "").strip(),
             filter_ha_id=filter_ha_id,
+            filter_service_type=filter_service_type,
         )
         return _html_response(page)
 
@@ -480,9 +484,6 @@ def dispatch_http_request(
                     browser_url=str(form.get("browser_url") or "").strip(),
                 )
                 msg = f"Хост '{saved_ha['name']}' сохранён."
-                if str(form.get("auto_discover") or "") in ("1", "true", "on"):
-                    qs = urllib.parse.urlencode({"tab": "hosts", "discover_ha_id": saved_ha["ha_id"], "msg": msg, "lvl": "ok"})
-                    return _redirect(f"/?{qs}")
             except Exception as exc:
                 msg, lvl = f"Ошибка сохранения хоста: {exc}", "err"
         elif act == "attach_host_instances":
@@ -522,7 +523,7 @@ def dispatch_http_request(
                         stype = str(pdata.get("service_type") or cand.get("service_type") or "ac")
                         dname = str(pdata.get("display_name") or cand.get("display_name") or "").strip()
                         iid = suggest_instance_id(int_url, display_name=dname, service_type=stype, existing_ids=existing_ids)
-                        ext_url = normalize_instance_url(str(cand.get("external_url") or ""))
+                        ext_url = ""
                         saved_inst = store.upsert_instance(
                             instance_id=iid,
                             display_name=dname or iid,
@@ -611,7 +612,6 @@ def should_run_poll(
 
 def main() -> None:
     store = SuperadminStore(SUPERADMIN_DB_PATH)
-    store.seed_instances_from_env()
     stop_event = threading.Event()
 
     def _poller_loop() -> None:
@@ -662,4 +662,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/runner.py | import netscan_ha_hosts from poller
+# BUILD_END: bld-20261229T1320Z-6b2e8a4d | src/runner.py | inherit host browser_url on attach, remove auto_discover redirect and env seed, add service_type filter

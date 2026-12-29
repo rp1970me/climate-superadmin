@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | tests/test_superadmin.py
+# FILE_BUILD: bld-20261229T1320Z-6b2e8a4d | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -838,6 +838,107 @@ class ClimateSuperadminTests(unittest.TestCase):
             self.assertEqual(m_disc.call_args[0][0]["internal_host"], "http://ha-node-2")
 
 
+
+    def test_v035_host_sort_type_filter_badge_clickable_ha_url_and_no_seed(self) -> None:
+        import urllib.parse
+        import poller
+        import runner
+        from web_ui import render_dashboard_page
+
+        self.store.upsert_ha_host(
+            ha_id="h-alpha",
+            name="Alpha",
+            internal_host="http://alpha-int.local",
+            browser_url="http://alpha.local:$port",
+            ha_url="http://alpha.local:8123",
+        )
+        self.store.upsert_ha_host(
+            ha_id="h-beta",
+            name="Beta",
+            internal_host="http://beta-int.local",
+            browser_url="http://beta.local:$port",
+        )
+        r_hosts = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "hosts"})
+        self.assertEqual(r_hosts["statusCode"], 200)
+        self.assertIn('href="http://alpha.local:8123"', r_hosts["body"])
+        self.assertNotIn("fHaAutoDiscover", r_hosts["body"])
+
+        cand_json = json.dumps([
+            {
+                "internal_url": "http://alpha-int.local:18098",
+                "external_url": "http://alpha-int.local:18098",
+                "service_type": "ac",
+                "display_name": "Alpha AC",
+            }
+        ])
+        with unittest.mock.patch.object(
+            runner,
+            "probe_instance",
+            return_value={
+                "ok": True,
+                "internal_url": "http://alpha-int.local:18098",
+                "external_url": "http://alpha-int.local:18098",
+                "service_type": "ac",
+                "display_name": "Alpha AC",
+                "instance_uuid": "uuid-alpha-1",
+                "host_id": "host-alpha",
+                "runtime_mode": "ha_addon",
+            },
+        ), unittest.mock.patch.object(
+            runner,
+            "poll_instance",
+            return_value={"instance_id": "ac-1", "online": True, "health_state": "healthy", "raw": {}},
+        ):
+            r_att = runner.dispatch_http_request(
+                self.store,
+                "POST",
+                "/action",
+                body_text=urllib.parse.urlencode({
+                    "action": "attach_host_instances",
+                    "ha_id": "h-alpha",
+                    "selected_candidates_json": cand_json,
+                }),
+            )
+        self.assertEqual(r_att["statusCode"], 303)
+        attached = self.store.list_instances()
+        self.assertEqual(len(attached), 1)
+        self.assertEqual(attached[0]["external_url"], "")
+        self.assertEqual(
+            poller.resolve_instance_browser_url(attached[0], self.store.get_ha_host("h-alpha")),
+            "http://alpha.local:18098",
+        )
+
+        self.store.upsert_instance(
+            instance_id="vent-beta-1",
+            display_name="Beta Prana",
+            service_type="ventilation",
+            internal_url="http://beta-int.local:8099",
+            ha_id="h-beta",
+        )
+        self.store.upsert_instance(
+            instance_id="ac-unassigned",
+            display_name="AAA Unassigned",
+            service_type="ac",
+            internal_url="http://unassigned.local:8098",
+        )
+        page_all = render_dashboard_page(self.store)
+        self.assertIn('<a class="badge neutral"', page_all)
+        self.assertIn('<span class="badge muted">Без хоста</span>', page_all)
+        self.assertLess(page_all.index("Alpha AC"), page_all.index("Beta Prana"))
+        self.assertLess(page_all.index("Beta Prana"), page_all.index("AAA Unassigned"))
+
+        r_filt = runner.dispatch_http_request(
+            self.store,
+            "GET",
+            "/",
+            query_params={"tab": "main", "service_type": "ventilation"},
+        )
+        self.assertEqual(r_filt["statusCode"], 200)
+        tbody = r_filt["body"].split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+        self.assertIn("Beta Prana", tbody)
+        self.assertNotIn("Alpha AC", tbody)
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261229T1250Z-5a1d9c3e | tests/test_superadmin.py | update hosts tab assertion
+# BUILD_END: bld-20261229T1320Z-6b2e8a4d | tests/test_superadmin.py | add v0.3.5 tests for host sort, type filter, host badge, clickable ha_url, and browser_url inheritance

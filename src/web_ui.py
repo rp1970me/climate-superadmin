@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/web_ui.py
+# FILE_BUILD: bld-20261229T1320Z-6b2e8a4d | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -149,6 +149,7 @@ def render_dashboard_page(
     edit_inst: dict[str, Any] | None = None,
     discover_ha_id: str = "",
     filter_ha_id: str = "",
+    filter_service_type: str = "",
 ) -> str:
     instances = store.list_instances_with_snapshots()
     ha_hosts = store.list_ha_hosts()
@@ -175,20 +176,38 @@ def render_dashboard_page(
         else:
             has_unassigned_inst = True
 
+    def _inst_sort_key(item: dict[str, Any]) -> tuple[int, str, str, str]:
+        hid = str(item.get("ha_id") or "").strip()
+        hobj = ha_hosts_by_id.get(hid)
+        hname = str((hobj.get("name") if hobj else "") or hid).strip().lower()
+        eff = str(item.get("effective_name") or item.get("instance_id") or "").strip().lower()
+        iid_s = str(item.get("instance_id") or "").strip().lower()
+        return (0 if hid else 1, hname, eff, iid_s)
+
+    sorted_instances = sorted(instances, key=_inst_sort_key)
+
     clean_filter_ha = str(filter_ha_id or "").strip()
+    clean_filter_type = str(filter_service_type or "").strip().lower()
+    if clean_filter_type not in ("ac", "ventilation"):
+        clean_filter_type = ""
+
+    filtered_instances = list(sorted_instances)
     if clean_filter_ha == "__none__":
-        filtered_instances = [i for i in instances if not str(i.get("ha_id") or "").strip()]
+        filtered_instances = [i for i in filtered_instances if not str(i.get("ha_id") or "").strip()]
     elif clean_filter_ha:
-        filtered_instances = [i for i in instances if str(i.get("ha_id") or "").strip() == clean_filter_ha]
-    else:
-        filtered_instances = list(instances)
+        filtered_instances = [i for i in filtered_instances if str(i.get("ha_id") or "").strip() == clean_filter_ha]
+    if clean_filter_type:
+        filtered_instances = [
+            i for i in filtered_instances
+            if str(i.get("effective_type") or i.get("service_type") or "ac").strip().lower() == clean_filter_type
+        ]
 
     rows_html = ""
     if not filtered_instances:
         empty_msg = (
-            'По выбранному хосту инстансов нет. <a href="/?tab=main">Показать все</a>'
-            if clean_filter_ha and instances
-            else 'Инстансы не настроены. Нажмите <b>+ Добавить инстанс</b> или задайте <code>INSTANCES_JSON</code>.'
+            'По выбранным фильтрам инстансов нет. <a href="/?tab=main">Показать все</a>'
+            if (clean_filter_ha or clean_filter_type) and instances
+            else 'Инстансы не настроены. Нажмите <b>+ Добавить инстанс</b>.'
         )
         rows_html = (
             f'<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">'
@@ -257,11 +276,11 @@ def render_dashboard_page(
 
             inst_ha_id = str(inst.get("ha_id") or "").strip()
             if host_obj:
-                host_cell = f'<a href="/?tab=main&ha_id={html.escape(urllib.parse.quote(inst_ha_id), quote=True)}" style="text-decoration:none;color:var(--primary);font-weight:500;">{html.escape(str(host_obj.get("name") or inst_ha_id))}</a>'
+                host_cell = f'<a class="badge neutral" style="text-decoration:none;" href="/?tab=main&ha_id={html.escape(urllib.parse.quote(inst_ha_id), quote=True)}" title="Фильтр по хосту">{html.escape(str(host_obj.get("name") or inst_ha_id))}</a>'
             elif inst_ha_id:
-                host_cell = f'<code>{html.escape(inst_ha_id)}</code>'
+                host_cell = f'<span class="badge muted">{html.escape(inst_ha_id)}</span>'
             else:
-                host_cell = '<span class="sub-meta">Без хоста</span>'
+                host_cell = '<span class="badge muted">Без хоста</span>'
 
             rows_html += (
                 f"<tr>"
@@ -338,7 +357,7 @@ def render_dashboard_page(
           <td><strong>{html.escape(str(h.get("name") or h["ha_id"]))}</strong> <div class="sub-meta"><code>{html.escape(str(h["ha_id"]))}</code></div></td>
           <td class="mono">{html.escape(str(h.get("internal_host") or h.get("ha_url") or ""))}</td>
           <td class="mono">{html.escape(str(h.get("browser_url") or "—"))}</td>
-          <td class="mono">{html.escape(str(h.get("ha_url") or "—"))}</td>
+          <td class="mono">{f'<a href="{html.escape(str(h.get("ha_url") or ""), quote=True)}" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;">{html.escape(str(h.get("ha_url") or ""))}</a>' if str(h.get("ha_url") or "").strip() else "—"}</td>
           <td>
             <div class="row-actions">
               <a class="btn sm" href="/?tab=main&ha_id={html.escape(urllib.parse.quote(str(h["ha_id"])), quote=True)}" title="Показать инстансы этого хоста">Инстансы ({inst_count_by_ha.get(str(h["ha_id"]), 0)})</a>
@@ -386,9 +405,15 @@ def render_dashboard_page(
     if has_unassigned_inst or clean_filter_ha == "__none__":
         ha_filter_opts += f'<option value="__none__" {"selected" if clean_filter_ha == "__none__" else ""}>Без хоста</option>'
 
+    type_filter_opts = "".join([
+        f'<option value="" {"selected" if not clean_filter_type else ""}>Все типы</option>',
+        f'<option value="ac" {"selected" if clean_filter_type == "ac" else ""}>Кондиционер</option>',
+        f'<option value="ventilation" {"selected" if clean_filter_type == "ventilation" else ""}>Рекуператор</option>',
+    ])
+
     inst_count_label = (
         f"{len(filtered_instances)} из {len(instances)}"
-        if clean_filter_ha
+        if (clean_filter_ha or clean_filter_type)
         else f"{len(instances)}"
     )
 
@@ -415,7 +440,9 @@ def render_dashboard_page(
         <div class="inline-row">
           <h2>Инстансы ({inst_count_label})</h2>
           <label class="sub-meta" for="fFilterHaId" style="margin-left:6px;">Хост:</label>
-          <select id="fFilterHaId" onchange="applyHaFilter(this.value)">{ha_filter_opts}</select>
+          <select id="fFilterHaId" onchange="applyInstFilters()">{ha_filter_opts}</select>
+          <label class="sub-meta" for="fFilterServiceType" style="margin-left:6px;">Тип:</label>
+          <select id="fFilterServiceType" onchange="applyInstFilters()">{type_filter_opts}</select>
         </div>
         <div class="inline-row">
           <span class="sub-meta">Автоопрос каждые <b>{poll_sec}</b> с</span>
@@ -761,10 +788,6 @@ def render_dashboard_page(
           <label for="fHaUrl">URL Home Assistant (опционально)</label>
           <input type="text" id="fHaUrl" name="ha_url" placeholder="http://homeassistant.local:8123">
         </div>
-        <label class="override-chk" id="wrapAutoDiscover" style="margin-bottom:12px;">
-          <input type="checkbox" id="fHaAutoDiscover" name="auto_discover" value="1" checked>
-          Сразу найти и предложить инстансы на этом хосте
-        </label>
         <div class="inline-row" style="justify-content:flex-end;">
           <button type="button" class="btn" onclick="closeHaHostModal()">Отмена</button>
           <button type="submit" class="btn primary">Сохранить хост</button>
@@ -845,9 +868,15 @@ def render_dashboard_page(
 
   <script>
     var _isEditMode = false;
-    function applyHaFilter(haIdVal) {{
-      var v = String(haIdVal || '').trim();
-      window.location.href = v ? ('/?tab=main&ha_id=' + encodeURIComponent(v)) : '/?tab=main';
+    function applyInstFilters() {{
+      var hEl = document.getElementById('fFilterHaId');
+      var tEl = document.getElementById('fFilterServiceType');
+      var hVal = hEl ? String(hEl.value || '').trim() : '';
+      var tVal = tEl ? String(tEl.value || '').trim() : '';
+      var qs = ['tab=main'];
+      if (hVal) qs.push('ha_id=' + encodeURIComponent(hVal));
+      if (tVal) qs.push('service_type=' + encodeURIComponent(tVal));
+      window.location.href = '/?' + qs.join('&');
     }}
     var _haHostScanCandidates = [];
     function openHaHostModal(btn) {{
@@ -862,8 +891,6 @@ def render_dashboard_page(
       document.getElementById('fHaInternalHost').value = isEdit ? (data.internal_host || '') : '';
       document.getElementById('fHaBrowserUrl').value = isEdit ? (data.browser_url || '') : '';
       document.getElementById('fHaUrl').value = isEdit ? (data.ha_url || '') : '';
-      document.getElementById('fHaAutoDiscover').checked = !isEdit;
-      document.getElementById('wrapAutoDiscover').style.display = isEdit ? 'none' : 'flex';
       document.getElementById('haHostScanBlock').style.display = isEdit ? 'none' : 'block';
       _haHostScanCandidates = [];
       document.getElementById('haHostScanList').innerHTML = '';
@@ -1489,4 +1516,4 @@ def render_dashboard_page(
 </body>
 </html>
 """
-# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/web_ui.py | separate Hosts tab and HA filter
+# BUILD_END: bld-20261229T1320Z-6b2e8a4d | src/web_ui.py | sort instances by host, add type filter, uniform host badges, clickable ha_url, remove auto_discover checkbox

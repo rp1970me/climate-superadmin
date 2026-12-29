@@ -1,13 +1,11 @@
 {
-  "build_id": "bld-20261229T1250Z-5a1d9c3e",
-  "version": "0.3.4",
+  "build_id": "bld-20261229T1320Z-6b2e8a4d",
+  "version": "0.3.5",
   "branch": "local",
-  "commit_message": "bld-20261229T1250Z-5a1d9c3e: v0.3.4 separate Hosts tab, HA filter on Instances, CIDR scan icon, and green already-added badge",
+  "commit_message": "bld-20261229T1320Z-6b2e8a4d: v0.3.5 host-sorted instances, type filter, uniform host badges, clickable ha_url, inherit browser_url, no env seed",
   "files": [
-    ".gitattributes",
+    "docker-compose.example.yml",
     "src/config.py",
-    "src/storage.py",
-    "src/poller.py",
     "src/runner.py",
     "src/web_ui.py",
     "tests/test_superadmin.py",
