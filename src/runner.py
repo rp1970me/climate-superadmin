@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1153Z-9d2f4e1a | src/runner.py
+# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/runner.py
 import json
 import signal
 import threading
@@ -113,16 +113,25 @@ def dispatch_http_request(
             return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
         if not isinstance(payload, dict):
             return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
-        req_cidrs = payload.get("cidrs")
-        if not isinstance(req_cidrs, list) or not req_cidrs:
-            req_cidrs = [str(c.get("cidr") or "") for c in store.get_controller_cidrs() if c.get("netscan_enabled")]
+        explicit_cidrs = payload.get("cidrs")
+        has_explicit = isinstance(explicit_cidrs, list) and len(explicit_cidrs) > 0
+        req_cidrs = (
+            [str(x or "").strip() for x in explicit_cidrs if str(x or "").strip()]
+            if has_explicit
+            else [str(c.get("cidr") or "") for c in store.get_controller_cidrs() if c.get("enabled")]
+        )
         try:
             ha_port = int(payload.get("ha_port") or 8123)
         except (TypeError, ValueError):
             ha_port = 8123
         if ha_port < 1 or ha_port > 65535:
             return _json_response({"ok": False, "error": "Некорректный порт HA."}, status_code=400)
-        res = netscan_ha_hosts(req_cidrs, ha_port=ha_port, existing_hosts=store.list_ha_hosts())
+        res = netscan_ha_hosts(
+            req_cidrs,
+            ha_port=ha_port,
+            existing_hosts=store.list_ha_hosts(),
+            skip_invalid_cidrs=not has_explicit,
+        )
         return _json_response(res, status_code=200 if res.get("ok") else 400)
 
     if clean_path == "/api/v1/ha_hosts/discover" and m == "POST":
@@ -189,8 +198,9 @@ def dispatch_http_request(
         tab = str(q.get("tab") or "main").strip().lower()
         if tab == "system":
             tab = "settings"
-        if tab not in ("main", "settings"):
+        if tab not in ("main", "hosts", "settings"):
             tab = "main"
+        filter_ha_id = str(q.get("ha_id") or "").strip()
         page = render_dashboard_page(
             store,
             active_tab=tab,
@@ -198,6 +208,7 @@ def dispatch_http_request(
             flash_level=str(q.get("lvl") or "ok"),
             edit_inst=edit_inst,
             discover_ha_id=str(q.get("discover_ha_id") or "").strip(),
+            filter_ha_id=filter_ha_id,
         )
         return _html_response(page)
 
@@ -209,7 +220,7 @@ def dispatch_http_request(
         redir_tab = str(form.get("tab") or "main").strip().lower()
         if redir_tab == "system":
             redir_tab = "settings"
-        if redir_tab not in ("main", "settings"):
+        if redir_tab not in ("main", "hosts", "settings"):
             redir_tab = "main"
 
         if act == "poll_all":
@@ -375,34 +386,31 @@ def dispatch_http_request(
             del_cidr = str(form.get("del_cidr") or "").strip()
             raw_en = form.get("cidr_enabled")
             enabled_set = {str(x).strip() for x in raw_en} if isinstance(raw_en, list) else ({str(raw_en).strip()} if raw_en else set())
-            raw_ns = form.get("cidr_netscan")
-            netscan_set = {str(x).strip() for x in raw_ns} if isinstance(raw_ns, list) else ({str(raw_ns).strip()} if raw_ns else set())
             cur_cidrs = store.get_controller_cidrs()
             updated = []
             try:
+                import ipaddress
                 for it in cur_cidrs:
                     c_str = str(it.get("cidr") or "").strip()
                     if not c_str or (del_cidr and c_str == del_cidr):
                         continue
+                    new_val_raw = str(form.get(f"cidr_val_{c_str}") if f"cidr_val_{c_str}" in form else c_str).strip()
+                    norm_val = str(ipaddress.ip_network(new_val_raw, strict=False))
                     lbl_val = str(form.get(f"cidr_label_{c_str}") if f"cidr_label_{c_str}" in form else (it.get("label") or "")).strip()
                     updated.append({
-                        "cidr": c_str,
+                        "cidr": norm_val,
                         "label": lbl_val,
                         "enabled": c_str in enabled_set,
-                        "netscan_enabled": c_str in netscan_set,
                     })
                 new_c = str(form.get("new_cidr") or "").strip()
                 if new_c:
-                    import ipaddress
                     norm = str(ipaddress.ip_network(new_c, strict=False))
                     new_lbl = str(form.get("new_label") or "").strip()
-                    new_ns = str(form.get("new_netscan") or "") in ("1", "true", "on")
                     if not any(x["cidr"] == norm for x in updated):
                         updated.append({
                             "cidr": norm,
                             "label": new_lbl,
                             "enabled": True,
-                            "netscan_enabled": new_ns,
                         })
                 store.set_controller_cidrs(updated)
                 msg = "Таблица доверенных сетей обновлена."
@@ -411,6 +419,8 @@ def dispatch_http_request(
                 qs = urllib.parse.urlencode({"tab": redir_tab, "msg": msg, "lvl": lvl})
                 return _redirect(f"/?{qs}")
         elif act == "attach_netscan_hosts":
+            if not str(form.get("tab") or "").strip():
+                redir_tab = "hosts"
             raw_sel = str(form.get("selected_ha_hosts_json") or "").strip()
             try:
                 items = json.loads(raw_sel) if raw_sel else []
@@ -456,6 +466,7 @@ def dispatch_http_request(
                 else:
                     msg, lvl = str(p_res.get("error") or "Ошибка привязки."), "err"
         elif act == "save_ha_host":
+            redir_tab = "hosts"
             try:
                 raw_ih = str(form.get("internal_host") or "").strip()
                 raw_ha_u = str(form.get("ha_url") or "").strip()
@@ -470,11 +481,12 @@ def dispatch_http_request(
                 )
                 msg = f"Хост '{saved_ha['name']}' сохранён."
                 if str(form.get("auto_discover") or "") in ("1", "true", "on"):
-                    qs = urllib.parse.urlencode({"tab": "main", "discover_ha_id": saved_ha["ha_id"], "msg": msg, "lvl": "ok"})
+                    qs = urllib.parse.urlencode({"tab": "hosts", "discover_ha_id": saved_ha["ha_id"], "msg": msg, "lvl": "ok"})
                     return _redirect(f"/?{qs}")
             except Exception as exc:
                 msg, lvl = f"Ошибка сохранения хоста: {exc}", "err"
         elif act == "attach_host_instances":
+            redir_tab = "hosts"
             ha_id = str(form.get("ha_id") or "").strip()
             ha_host = store.get_ha_host(ha_id)
             if not ha_host:
@@ -536,6 +548,7 @@ def dispatch_http_request(
                     if added_cnt == 0 and skipped_cnt > 0:
                         lvl = "warn"
         elif act == "delete_ha_host":
+            redir_tab = "hosts"
             ha_id = str(form.get("ha_id") or "").strip()
             if store.delete_ha_host(ha_id, delete_instances=True):
                 msg = f"Хост '{ha_id}' и его инстансы удалены."
@@ -649,4 +662,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261229T1153Z-9d2f4e1a | src/runner.py | import netscan_ha_hosts from poller
+# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/runner.py | import netscan_ha_hosts from poller

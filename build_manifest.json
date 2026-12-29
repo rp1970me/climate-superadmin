@@ -1,8 +1,8 @@
 {
-  "build_id": "bld-20261229T1153Z-9d2f4e1a",
-  "version": "0.3.3",
+  "build_id": "bld-20261229T1250Z-5a1d9c3e",
+  "version": "0.3.4",
   "branch": "local",
-  "commit_message": "bld-20261229T1153Z-9d2f4e1a: v0.3.3 fix netscan_ha_hosts import in runner.py and add netscan API test",
+  "commit_message": "bld-20261229T1250Z-5a1d9c3e: v0.3.4 separate Hosts tab, HA filter on Instances, CIDR scan icon, and green already-added badge",
   "files": [
     ".gitattributes",
     "src/config.py",

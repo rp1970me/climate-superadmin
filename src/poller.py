@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | src/poller.py
+# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -474,20 +474,23 @@ def netscan_ha_hosts(
     existing_hosts: list[dict[str, Any]] | None = None,
     timeout: float = 0.8,
     max_ips: int = 512,
+    skip_invalid_cidrs: bool = False,
 ) -> dict[str, Any]:
-    import ipaddress
-
     clean_cidrs = [str(c or "").strip() for c in (cidrs or []) if str(c or "").strip()]
     if not clean_cidrs:
-        return {"ok": False, "error": "Не выбрана ни одна доверенная сеть для Netscan."}
+        return {"ok": False, "error": "Нет активных доверенных сетей для сканирования."}
 
     ips: list[str] = []
     seen_ips: set[str] = set()
     scanned: list[str] = []
+    skipped: list[str] = []
     for c_str in clean_cidrs:
         try:
             net = SuperadminStore.validate_netscan_cidr(c_str)
         except ValueError as exc:
+            if skip_invalid_cidrs:
+                skipped.append(c_str)
+                continue
             return {"ok": False, "error": str(exc)}
         scanned.append(str(net))
         hosts_iter = [net.network_address] if net.prefixlen == 32 else list(net.hosts())
@@ -498,6 +501,8 @@ def netscan_ha_hosts(
                 ips.append(s_ip)
                 if len(ips) > max_ips:
                     return {"ok": False, "error": f"Слишком много IP для одного сканирования (максимум {max_ips})."}
+    if not scanned:
+        return {"ok": False, "error": "Нет подходящих активных IPv4-подсетей (не шире /24) для сканирования."}
 
     ex_list = existing_hosts or []
     by_host: dict[str, str] = {}
@@ -523,6 +528,7 @@ def netscan_ha_hosts(
     return {
         "ok": True,
         "cidrs_scanned": scanned,
+        "cidrs_skipped": skipped,
         "ips_checked": len(ips),
         "ha_port": int(ha_port),
         "found": found,
@@ -779,4 +785,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261229T0925Z-8c3d5f2a | src/poller.py | extract listen_ports from /health
+# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/poller.py | extract listen_ports from /health

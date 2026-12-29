@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1153Z-9d2f4e1a | tests/test_superadmin.py
+# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -722,8 +722,9 @@ class ClimateSuperadminTests(unittest.TestCase):
                 self.assertEqual(inst_after["internal_url"], "http://stand-v2.local:18098")
                 self.assertEqual(resolve_instance_browser_url(inst_after, h2), "http://stand.local:18098")
 
+                page_hosts = render_dashboard_page(store, active_tab="hosts")
+                self.assertIn("Хосты (1)", page_hosts)
                 page = render_dashboard_page(store)
-                self.assertIn("Хосты (1)", page)
                 self.assertIn("http://stand.local:18098", page)
                 self.assertNotIn('id="fHost"', page)
 
@@ -839,4 +840,4 @@ class ClimateSuperadminTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261229T1153Z-9d2f4e1a | tests/test_superadmin.py | add /api/v1/hosts/netscan dispatch test
+# BUILD_END: bld-20261229T1250Z-5a1d9c3e | tests/test_superadmin.py | update hosts tab assertion

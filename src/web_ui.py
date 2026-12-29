@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | src/web_ui.py
+# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -30,6 +30,7 @@ _ICON_DELETE = (
     '<path d="M2.5 4.5h11"/><path d="M6 2.5h4"/><path d="M4.5 4.5l.7 9h5.6l.7-9"/>'
     '<path d="M6.8 7v4"/><path d="M9.2 7v4"/></svg>'
 )
+_ICON_SCAN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/></svg>'
 
 
 def _fmt_ts(iso_str: Any) -> str:
@@ -147,6 +148,7 @@ def render_dashboard_page(
     clone_tgt: str = "",
     edit_inst: dict[str, Any] | None = None,
     discover_ha_id: str = "",
+    filter_ha_id: str = "",
 ) -> str:
     instances = store.list_instances_with_snapshots()
     ha_hosts = store.list_ha_hosts()
@@ -164,15 +166,37 @@ def render_dashboard_page(
         else ""
     )
 
+    inst_count_by_ha: dict[str, int] = {}
+    has_unassigned_inst = False
+    for inst in instances:
+        h_ref = str(inst.get("ha_id") or "").strip()
+        if h_ref:
+            inst_count_by_ha[h_ref] = inst_count_by_ha.get(h_ref, 0) + 1
+        else:
+            has_unassigned_inst = True
+
+    clean_filter_ha = str(filter_ha_id or "").strip()
+    if clean_filter_ha == "__none__":
+        filtered_instances = [i for i in instances if not str(i.get("ha_id") or "").strip()]
+    elif clean_filter_ha:
+        filtered_instances = [i for i in instances if str(i.get("ha_id") or "").strip() == clean_filter_ha]
+    else:
+        filtered_instances = list(instances)
+
     rows_html = ""
-    if not instances:
+    if not filtered_instances:
+        empty_msg = (
+            'По выбранному хосту инстансов нет. <a href="/?tab=main">Показать все</a>'
+            if clean_filter_ha and instances
+            else 'Инстансы не настроены. Нажмите <b>+ Добавить инстанс</b> или задайте <code>INSTANCES_JSON</code>.'
+        )
         rows_html = (
-            '<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">'
-            'Инстансы не настроены. Нажмите <b>+ Добавить инстанс</b> или задайте <code>INSTANCES_JSON</code>.'
+            f'<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">'
+            f'{empty_msg}'
             "</td></tr>"
         )
     else:
-        for inst in instances:
+        for inst in filtered_instances:
             iid = str(inst.get("instance_id") or "")
             eff_name = str(inst.get("effective_name") or iid)
             ha_loc = str(inst.get("ha_location_name") or "")
@@ -231,9 +255,18 @@ def render_dashboard_page(
                 f"</div>"
             )
 
+            inst_ha_id = str(inst.get("ha_id") or "").strip()
+            if host_obj:
+                host_cell = f'<a href="/?tab=main&ha_id={html.escape(urllib.parse.quote(inst_ha_id), quote=True)}" style="text-decoration:none;color:var(--primary);font-weight:500;">{html.escape(str(host_obj.get("name") or inst_ha_id))}</a>'
+            elif inst_ha_id:
+                host_cell = f'<code>{html.escape(inst_ha_id)}</code>'
+            else:
+                host_cell = '<span class="sub-meta">Без хоста</span>'
+
             rows_html += (
                 f"<tr>"
                 f"<td>{name_cell}</td>"
+                f"<td>{host_cell}</td>"
                 f"<td>{_type_badge(str(inst.get('effective_type') or 'ac'), str(inst.get('appliance_type') or ''))}</td>"
                 f"<td>{_mode_badge(inst.get('sandbox'), online)}</td>"
                 f"<td>{_ha_badge(inst.get('ha_ok'), online)}</td>"
@@ -308,10 +341,12 @@ def render_dashboard_page(
           <td class="mono">{html.escape(str(h.get("ha_url") or "—"))}</td>
           <td>
             <div class="row-actions">
+              <a class="btn sm" href="/?tab=main&ha_id={html.escape(urllib.parse.quote(str(h["ha_id"])), quote=True)}" title="Показать инстансы этого хоста">Инстансы ({inst_count_by_ha.get(str(h["ha_id"]), 0)})</a>
               <button type="button" class="btn sm primary" onclick="openHostDiscoverModal(this)" data-ha-id="{html.escape(str(h["ha_id"]), quote=True)}" data-ha-name="{html.escape(str(h.get("name") or h["ha_id"]), quote=True)}">Найти инстансы</button>
               <button type="button" class="btn sm icon-btn" onclick="openHaHostModal(this)" data-host="{html.escape(json.dumps({"ha_id": h["ha_id"], "name": h.get("name") or "", "internal_host": h.get("internal_host") or h.get("ha_url") or "", "browser_url": h.get("browser_url") or "", "ha_url": h.get("ha_url") or ""}, ensure_ascii=False), quote=True)}" title="Редактировать хост" aria-label="Редактировать хост">{_ICON_EDIT}</button>
               <form method="post" action="/action" style="margin:0;" onsubmit="return confirm('Удалить хост и все привязанные к нему инстансы?');">
                 <input type="hidden" name="action" value="delete_ha_host">
+                <input type="hidden" name="tab" value="hosts">
                 <input type="hidden" name="ha_id" value="{html.escape(str(h["ha_id"]), quote=True)}">
                 <button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить хост" aria-label="Удалить хост">{_ICON_DELETE}</button>
               </form>
@@ -320,12 +355,20 @@ def render_dashboard_page(
         </tr>"""
         for h in ha_hosts
     )
-    ha_hosts_card = ""
-    if ha_hosts:
-        ha_hosts_card = f"""
+    if not ha_hosts_rows:
+        ha_hosts_rows = (
+            '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">'
+            'Хосты не добавлены. Нажмите <b>+ Добавить хост</b>.'
+            '</td></tr>'
+        )
+
+    hosts_tab_html = f"""
     <div class="card">
       <div class="card-head">
         <h2>Хосты ({len(ha_hosts)})</h2>
+        <div class="inline-row">
+          <button type="button" class="btn primary sm" onclick="openHaHostModal(null)">+ Добавить хост</button>
+        </div>
       </div>
       <table>
         <thead><tr><th>Название</th><th>Внутренний адрес</th><th>URL для браузера</th><th>URL Home Assistant</th><th>Действия</th></tr></thead>
@@ -334,28 +377,48 @@ def render_dashboard_page(
     </div>
     """
 
+    ha_filter_opts = '<option value="">Все хосты</option>' + "".join(
+        f'<option value="{html.escape(str(h["ha_id"]), quote=True)}" {"selected" if clean_filter_ha == str(h["ha_id"]) else ""}>'
+        f'{html.escape(str(h.get("name") or h["ha_id"]))} ({inst_count_by_ha.get(str(h["ha_id"]), 0)})'
+        f'</option>'
+        for h in ha_hosts
+    )
+    if has_unassigned_inst or clean_filter_ha == "__none__":
+        ha_filter_opts += f'<option value="__none__" {"selected" if clean_filter_ha == "__none__" else ""}>Без хоста</option>'
+
+    inst_count_label = (
+        f"{len(filtered_instances)} из {len(instances)}"
+        if clean_filter_ha
+        else f"{len(instances)}"
+    )
+
     cidr_rows_html = "".join(
         f"""<tr>
-          <td><code>{html.escape(str(c['cidr']))}</code></td>
-          <td><input type="text" name="cidr_label_{html.escape(str(c['cidr']), quote=True)}" value="{html.escape(str(c.get('label') or ''), quote=True)}" placeholder="Название сети" style="width:100%;min-width:140px;"></td>
-          <td><label class="auto-chk"><input type="checkbox" name="cidr_enabled" value="{html.escape(str(c['cidr']), quote=True)}" {"checked" if c.get("enabled") else ""}> Разрешена</label></td>
-          <td><label class="auto-chk"><input type="checkbox" name="cidr_netscan" value="{html.escape(str(c['cidr']), quote=True)}" {"checked" if c.get("netscan_enabled") else ""}> Netscan HA</label></td>
-          <td><button type="submit" name="del_cidr" value="{html.escape(str(c['cidr']), quote=True)}" class="btn sm danger">Удалить</button></td>
+          <td><input type="text" name="cidr_val_{html.escape(str(c['cidr']), quote=True)}" value="{html.escape(str(c['cidr']), quote=True)}" style="width:100%;min-width:155px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;"></td>
+          <td><input type="text" name="cidr_label_{html.escape(str(c['cidr']), quote=True)}" value="{html.escape(str(c.get('label') or ''), quote=True)}" placeholder="Название сети" style="width:100%;min-width:160px;"></td>
+          <td><label class="auto-chk"><input type="checkbox" name="cidr_enabled" value="{html.escape(str(c['cidr']), quote=True)}" {"checked" if c.get("enabled") else ""}> Активна</label></td>
+          <td>
+            <div class="row-actions">
+              <button type="button" class="btn sm icon-btn" onclick="openNetscanModal(this)" data-cidr="{html.escape(str(c['cidr']), quote=True)}" title="Сканировать подсеть на Home Assistant" aria-label="Сканировать подсеть">{_ICON_SCAN}</button>
+              <button type="submit" name="del_cidr" value="{html.escape(str(c['cidr']), quote=True)}" class="btn sm icon-btn danger-ghost" title="Удалить сеть" aria-label="Удалить сеть">{_ICON_DELETE}</button>
+            </div>
+          </td>
         </tr>"""
         for c in cidrs
     )
-    netscan_cidrs = [c for c in cidrs if c.get("netscan_enabled")]
-    netscan_cidrs_str = ", ".join(str(c["cidr"]) for c in netscan_cidrs) if netscan_cidrs else "не выбраны (включите в Настройках)"
+    active_cidrs = [c for c in cidrs if c.get("enabled")]
+    active_cidrs_str = ", ".join(str(c["cidr"]) for c in active_cidrs) if active_cidrs else "нет активных сетей (включите в Настройках)"
 
     main_tab_html = f"""
-    {ha_hosts_card}
     <div class="card">
       <div class="card-head">
-        <h2>Инстансы ({len(instances)})</h2>
+        <div class="inline-row">
+          <h2>Инстансы ({inst_count_label})</h2>
+          <label class="sub-meta" for="fFilterHaId" style="margin-left:6px;">Хост:</label>
+          <select id="fFilterHaId" onchange="applyHaFilter(this.value)">{ha_filter_opts}</select>
+        </div>
         <div class="inline-row">
           <span class="sub-meta">Автоопрос каждые <b>{poll_sec}</b> с</span>
-          <button type="button" class="btn sm" onclick="openNetscanModal()">Найти HA в сети</button>
-          <button type="button" class="btn sm" onclick="openHaHostModal(null)">+ Добавить хост</button>
           <button type="button" class="btn primary sm" onclick="openInstModal(null)">+ Добавить инстанс</button>
         </div>
       </div>
@@ -363,6 +426,7 @@ def render_dashboard_page(
         <thead>
           <tr>
             <th>Инстанс</th>
+            <th>Хост</th>
             <th>Тип</th>
             <th>Режим</th>
             <th>Home Assistant</th>
@@ -427,27 +491,31 @@ def render_dashboard_page(
 
     <div class="card">
       <div class="card-head">
-        <h2>Таблица доверенных сетей (allowed_cidrs и Netscan HA)</h2>
+        <h2>Доверенные сети (CIDR)</h2>
       </div>
-      <p class="sub-meta" style="margin-bottom:10px;">Флаг <b>Разрешена</b> передаёт подсеть в <code>allowed_cidrs</code> аддона при привязке. Флаг <b>Netscan HA</b> разрешает поиск хостов Home Assistant в этой подсети (не шире <code>/24</code>).</p>
+      <p class="sub-meta" style="margin-bottom:10px;">Активные сети передаются инстансу в <code>allowed_cidrs</code> при привязке и участвуют в общем сканировании Home Assistant. Иконка сканирования проверяет выбранную подсеть.</p>
       <form method="post" action="/action">
         <input type="hidden" name="action" value="save_system_cidrs">
         <input type="hidden" name="tab" value="settings">
         <table>
-          <thead><tr><th>Подсеть (CIDR)</th><th>Название</th><th>Контроллер</th><th>Netscan HA</th><th>Действия</th></tr></thead>
+          <thead><tr><th>Подсеть (CIDR)</th><th>Название</th><th>Статус</th><th>Действия</th></tr></thead>
           <tbody>{cidr_rows_html}</tbody>
         </table>
         <div class="inline-row" style="margin-top:12px;">
           <input type="text" name="new_cidr" placeholder="Новый CIDR (например 192.168.10.0/24)" style="min-width:230px;">
           <input type="text" name="new_label" placeholder="Название сети" style="min-width:170px;">
-          <label class="auto-chk"><input type="checkbox" name="new_netscan" value="1"> Netscan HA</label>
           <button type="submit" class="btn primary">Сохранить сети</button>
         </div>
       </form>
     </div>
     """
 
-    tab_body_html = settings_tab_html if active_tab in ("settings", "system") else main_tab_html
+    if active_tab in ("settings", "system"):
+        tab_body_html = settings_tab_html
+    elif active_tab == "hosts":
+        tab_body_html = hosts_tab_html
+    else:
+        tab_body_html = main_tab_html
 
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -552,6 +620,7 @@ def render_dashboard_page(
         <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span></div>
         <nav class="inline-row" style="gap:6px;">
           <a class="btn sm {"primary" if active_tab == "main" else ""}" href="/?tab=main">Инстансы</a>
+          <a class="btn sm {"primary" if active_tab == "hosts" else ""}" href="/?tab=hosts">Хосты</a>
           <a class="btn sm {"primary" if active_tab in ("settings", "system") else ""}" href="/?tab=settings">Настройки</a>
         </nav>
       </div>
@@ -647,13 +716,34 @@ def render_dashboard_page(
   </div>
 
   <div id="haHostModal" class="modal-backdrop" role="dialog" aria-modal="true">
-    <div class="modal-box">
+    <div class="modal-box" style="max-width:620px;">
       <div class="card-head" style="margin-bottom:10px;">
         <h3 id="haHostModalTitle">Добавить хост</h3>
         <button type="button" class="btn sm" onclick="closeHaHostModal()" aria-label="Закрыть">&times;</button>
       </div>
+      <div id="haHostScanBlock" class="probe-box">
+        <div class="inline-row" style="justify-content:space-between;">
+          <span class="sub-meta">Активные сети: <code>{html.escape(active_cidrs_str)}</code></span>
+          <div class="inline-row" style="gap:6px;">
+            <label class="sub-meta" for="fHaScanPort">Порт HA:</label>
+            <input type="number" id="fHaScanPort" value="8123" min="1" max="65535" style="width:82px;">
+            <button type="button" id="haHostScanBtn" class="btn primary sm" onclick="runHaHostModalScan()">Сканировать</button>
+          </div>
+        </div>
+        <div id="haHostScanStatus" class="probe-status"></div>
+        <form method="post" action="/action" id="haHostScanForm" style="margin-top:8px;display:none;">
+          <input type="hidden" name="action" value="attach_netscan_hosts">
+          <input type="hidden" name="tab" value="hosts">
+          <input type="hidden" id="fHaScanSelectedJson" name="selected_ha_hosts_json" value="[]">
+          <div id="haHostScanList" style="display:flex;flex-direction:column;gap:8px;max-height:220px;overflow-y:auto;"></div>
+          <div class="inline-row" style="margin-top:10px;justify-content:flex-end;">
+            <button type="submit" id="haHostScanAttachBtn" class="btn primary sm" disabled>Добавить отмеченные</button>
+          </div>
+        </form>
+      </div>
       <form method="post" action="/action">
         <input type="hidden" name="action" value="save_ha_host">
+        <input type="hidden" name="tab" value="hosts">
         <input type="hidden" id="fHaHostId" name="ha_id" value="">
         <div class="field" style="margin-bottom:10px;">
           <label for="fHaName">Название хоста</label>
@@ -710,7 +800,7 @@ def render_dashboard_page(
         <button type="button" class="btn sm" onclick="closeNetscanModal()" aria-label="Закрыть">&times;</button>
       </div>
       <div class="inline-row" style="justify-content:space-between;margin-bottom:10px;">
-        <span class="sub-meta">Сети для сканирования: <code>{html.escape(netscan_cidrs_str)}</code></span>
+        <span class="sub-meta">Подсеть: <code id="netscanTargetLabel">—</code></span>
         <div class="inline-row" style="gap:6px;">
           <label class="sub-meta" for="fNetscanPort">Порт HA:</label>
           <input type="number" id="fNetscanPort" value="8123" min="1" max="65535" style="width:86px;">
@@ -720,6 +810,7 @@ def render_dashboard_page(
       <div id="netscanStatus" class="probe-status"></div>
       <form method="post" action="/action" id="netscanForm" style="margin-top:10px;">
         <input type="hidden" name="action" value="attach_netscan_hosts">
+        <input type="hidden" name="tab" value="settings">
         <input type="hidden" id="fSelectedHaHostsJson" name="selected_ha_hosts_json" value="[]">
         <div id="netscanList" style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;"></div>
         <div class="inline-row" style="margin-top:14px;justify-content:flex-end;">
@@ -754,6 +845,11 @@ def render_dashboard_page(
 
   <script>
     var _isEditMode = false;
+    function applyHaFilter(haIdVal) {{
+      var v = String(haIdVal || '').trim();
+      window.location.href = v ? ('/?tab=main&ha_id=' + encodeURIComponent(v)) : '/?tab=main';
+    }}
+    var _haHostScanCandidates = [];
     function openHaHostModal(btn) {{
       var data = null;
       if (btn && btn.getAttribute) {{
@@ -768,6 +864,14 @@ def render_dashboard_page(
       document.getElementById('fHaUrl').value = isEdit ? (data.ha_url || '') : '';
       document.getElementById('fHaAutoDiscover').checked = !isEdit;
       document.getElementById('wrapAutoDiscover').style.display = isEdit ? 'none' : 'flex';
+      document.getElementById('haHostScanBlock').style.display = isEdit ? 'none' : 'block';
+      _haHostScanCandidates = [];
+      document.getElementById('haHostScanList').innerHTML = '';
+      document.getElementById('haHostScanForm').style.display = 'none';
+      document.getElementById('haHostScanAttachBtn').disabled = true;
+      var st = document.getElementById('haHostScanStatus');
+      st.className = 'probe-status';
+      st.textContent = '';
       document.getElementById('haHostModal').classList.add('open');
     }}
     function closeHaHostModal() {{
@@ -1189,7 +1293,116 @@ def render_dashboard_page(
     }});
 
     var _netscanCandidates = [];
-    function openNetscanModal() {{
+    var _netscanTargetCidr = '';
+    function renderHaCandidatesList(listEl, candidates, chkClass, onToggle) {{
+      listEl.innerHTML = '';
+      candidates.forEach(function(c, idx) {{
+        var row = document.createElement('label');
+        row.style.cssText = 'display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid #d8dee4;border-radius:8px;background:' + (c.already_added ? '#f6f8fa' : '#fafbfc') + ';cursor:' + (c.already_added ? 'default' : 'pointer') + ';';
+        var chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = chkClass;
+        chk.value = String(idx);
+        chk.style.marginTop = '3px';
+        if (c.already_added) {{
+          chk.disabled = true;
+          chk.checked = false;
+        }} else {{
+          chk.checked = true;
+        }}
+        chk.onchange = onToggle;
+        var info = document.createElement('div');
+        info.style.flex = '1';
+        var title = document.createElement('div');
+        title.style.fontWeight = '600';
+        title.textContent = (c.name || c.ip) + ' (' + (c.ha_url || '') + ')';
+        if (c.already_added) {{
+          var badge = document.createElement('span');
+          badge.className = 'badge on';
+          badge.style.marginLeft = '8px';
+          badge.textContent = 'Уже добавлен (' + (c.existing_ha_id || '') + ')';
+          title.appendChild(badge);
+        }}
+        var meta = document.createElement('div');
+        meta.className = 'sub-meta';
+        meta.textContent = 'Внутр.: ' + (c.internal_host || '') + ' · Браузер: ' + (c.browser_url || '');
+        info.appendChild(title);
+        info.appendChild(meta);
+        row.appendChild(chk);
+        row.appendChild(info);
+        listEl.appendChild(row);
+      }});
+    }}
+    function syncHaHostScanAttachBtn() {{
+      var chks = document.querySelectorAll('.ha-scan-cand-chk:not(:disabled):checked');
+      document.getElementById('haHostScanAttachBtn').disabled = (chks.length === 0);
+    }}
+    async function runHaHostModalScan() {{
+      var st = document.getElementById('haHostScanStatus');
+      var listEl = document.getElementById('haHostScanList');
+      var formEl = document.getElementById('haHostScanForm');
+      var btn = document.getElementById('haHostScanBtn');
+      var portVal = Number(document.getElementById('fHaScanPort').value || 8123);
+      _haHostScanCandidates = [];
+      listEl.innerHTML = '';
+      formEl.style.display = 'none';
+      document.getElementById('haHostScanAttachBtn').disabled = true;
+      btn.disabled = true;
+      st.className = 'probe-status info';
+      st.textContent = 'Сканирование активных сетей на наличие Home Assistant...';
+      try {{
+        var resp = await fetch('/api/v1/hosts/netscan', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ ha_port: portVal }})
+        }});
+        var data = await resp.json();
+        if (!data || !data.ok) {{
+          st.className = 'probe-status err';
+          st.textContent = (data && data.error) ? data.error : 'Ошибка сканирования.';
+          return;
+        }}
+        _haHostScanCandidates = data.found || [];
+        if (!_haHostScanCandidates.length) {{
+          st.className = 'probe-status err';
+          st.textContent = 'Home Assistant не найден (проверено IP: ' + (data.ips_checked || 0) + ').';
+          return;
+        }}
+        st.className = 'probe-status ok';
+        st.textContent = 'Найдено HA-хостов: ' + _haHostScanCandidates.length + ' (проверено IP: ' + (data.ips_checked || 0) + ')';
+        renderHaCandidatesList(listEl, _haHostScanCandidates, 'ha-scan-cand-chk', syncHaHostScanAttachBtn);
+        formEl.style.display = 'block';
+        syncHaHostScanAttachBtn();
+      }} catch (err) {{
+        st.className = 'probe-status err';
+        st.textContent = 'Ошибка запроса сканирования: ' + err;
+      }} finally {{
+        btn.disabled = false;
+      }}
+    }}
+    document.getElementById('haHostScanForm').addEventListener('submit', function(ev) {{
+      var chks = document.querySelectorAll('.ha-scan-cand-chk:not(:disabled):checked');
+      var picked = [];
+      chks.forEach(function(ch) {{
+        var idx = Number(ch.value);
+        if (_haHostScanCandidates[idx]) picked.push(_haHostScanCandidates[idx]);
+      }});
+      if (!picked.length) {{
+        ev.preventDefault();
+        return;
+      }}
+      document.getElementById('fHaScanSelectedJson').value = JSON.stringify(picked);
+    }});
+
+    function openNetscanModal(btnOrCidr) {{
+      var cidrVal = '';
+      if (typeof btnOrCidr === 'string') {{
+        cidrVal = btnOrCidr;
+      }} else if (btnOrCidr && btnOrCidr.getAttribute) {{
+        cidrVal = btnOrCidr.getAttribute('data-cidr') || '';
+      }}
+      _netscanTargetCidr = cidrVal;
+      document.getElementById('netscanTargetLabel').textContent = cidrVal || 'все активные';
       _netscanCandidates = [];
       document.getElementById('netscanList').innerHTML = '';
       document.getElementById('netscanAttachBtn').disabled = true;
@@ -1197,6 +1410,9 @@ def render_dashboard_page(
       st.className = 'probe-status';
       st.textContent = '';
       document.getElementById('netscanModal').classList.add('open');
+      if (cidrVal) {{
+        runHaNetscan();
+      }}
     }}
     function closeNetscanModal() {{
       document.getElementById('netscanModal').classList.remove('open');
@@ -1215,12 +1431,14 @@ def render_dashboard_page(
       document.getElementById('netscanAttachBtn').disabled = true;
       btn.disabled = true;
       st.className = 'probe-status info';
-      st.textContent = 'Сканирование доверенных подсетей на наличие Home Assistant...';
+      st.textContent = 'Сканирование подсети ' + (_netscanTargetCidr || '') + ' на наличие Home Assistant...';
       try {{
+        var bodyObj = {{ ha_port: portVal }};
+        if (_netscanTargetCidr) bodyObj.cidrs = [_netscanTargetCidr];
         var resp = await fetch('/api/v1/hosts/netscan', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ ha_port: portVal }})
+          body: JSON.stringify(bodyObj)
         }});
         var data = await resp.json();
         if (!data || !data.ok) {{
@@ -1236,42 +1454,7 @@ def render_dashboard_page(
         }}
         st.className = 'probe-status ok';
         st.textContent = 'Найдено HA-хостов: ' + _netscanCandidates.length + ' (проверено IP: ' + (data.ips_checked || 0) + ')';
-        _netscanCandidates.forEach(function(c, idx) {{
-          var row = document.createElement('label');
-          row.style.cssText = 'display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid #d8dee4;border-radius:8px;background:#fafbfc;cursor:pointer;';
-          var chk = document.createElement('input');
-          chk.type = 'checkbox';
-          chk.className = 'netscan-cand-chk';
-          chk.value = String(idx);
-          chk.style.marginTop = '3px';
-          if (c.already_added) {{
-            chk.disabled = true;
-            chk.checked = false;
-          }} else {{
-            chk.checked = true;
-          }}
-          chk.onchange = syncNetscanAttachBtn;
-          var info = document.createElement('div');
-          info.style.flex = '1';
-          var title = document.createElement('div');
-          title.style.fontWeight = '600';
-          title.textContent = (c.name || c.ip) + ' (' + (c.ha_url || '') + ')';
-          if (c.already_added) {{
-            var badge = document.createElement('span');
-            badge.className = 'badge muted';
-            badge.style.marginLeft = '8px';
-            badge.textContent = 'Уже добавлен (' + (c.existing_ha_id || '') + ')';
-            title.appendChild(badge);
-          }}
-          var meta = document.createElement('div');
-          meta.className = 'sub-meta';
-          meta.textContent = 'Внутр.: ' + (c.internal_host || '') + ' · Браузер: ' + (c.browser_url || '');
-          info.appendChild(title);
-          info.appendChild(meta);
-          row.appendChild(chk);
-          row.appendChild(info);
-          listEl.appendChild(row);
-        }});
+        renderHaCandidatesList(listEl, _netscanCandidates, 'netscan-cand-chk', syncNetscanAttachBtn);
         syncNetscanAttachBtn();
       }} catch (err) {{
         st.className = 'probe-status err';
@@ -1306,4 +1489,4 @@ def render_dashboard_page(
 </body>
 </html>
 """
-# BUILD_END: bld-20261229T0925Z-8c3d5f2a | src/web_ui.py | display listen_ports in table and info box
+# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/web_ui.py | separate Hosts tab and HA filter

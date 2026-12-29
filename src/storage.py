@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | src/storage.py
+# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/storage.py
 import ipaddress
 import json
 import sqlite3
@@ -481,7 +481,7 @@ class SuperadminStore:
     def get_controller_cidrs(self) -> list[dict[str, Any]]:
         raw = self.get_setting("controller_cidrs_json", "")
         if not raw.strip():
-            return [{"cidr": "192.168.1.0/24", "label": "Локальная сеть", "enabled": False, "netscan_enabled": False}]
+            return [{"cidr": "192.168.1.0/24", "label": "Локальная сеть", "enabled": False}]
         try:
             items = json.loads(raw)
         except (json.JSONDecodeError, TypeError, ValueError):
@@ -506,11 +506,10 @@ class SuperadminStore:
                     "cidr": norm,
                     "label": str(it.get("label") or "").strip(),
                     "enabled": bool(it.get("enabled", False)),
-                    "netscan_enabled": bool(it.get("netscan_enabled", False)),
                 }
             )
         if not out:
-            return [{"cidr": "192.168.1.0/24", "label": "Локальная сеть", "enabled": False, "netscan_enabled": False}]
+            return [{"cidr": "192.168.1.0/24", "label": "Локальная сеть", "enabled": False}]
         return out
 
     def set_controller_cidrs(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -524,15 +523,11 @@ class SuperadminStore:
             if norm in seen:
                 continue
             seen.add(norm)
-            ns_en = bool(it.get("netscan_enabled", False))
-            if ns_en:
-                self.validate_netscan_cidr(norm)
             out.append(
                 {
                     "cidr": norm,
                     "label": str(it.get("label") or "").strip(),
                     "enabled": bool(it.get("enabled", False)),
-                    "netscan_enabled": ns_en,
                 }
             )
         self.set_setting("controller_cidrs_json", json.dumps(out, ensure_ascii=False))
@@ -664,4 +659,4 @@ class SuperadminStore:
             else:
                 self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
             return cur.rowcount > 0
-# BUILD_END: bld-20261229T0925Z-8c3d5f2a | src/storage.py | store listen_ports in poll_snapshots
+# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/storage.py | store listen_ports in poll_snapshots
