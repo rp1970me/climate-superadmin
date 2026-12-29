@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | tests/test_superadmin.py
+# FILE_BUILD: bld-20261229T1153Z-9d2f4e1a | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -802,6 +802,27 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertIsNotNone(self.store.get_ha_host("ha-node-1-2"))
 
         with unittest.mock.patch.object(
+            poller,
+            "probe_ha_host",
+            side_effect=lambda ip, ha_port=8123, timeout=0.8: (
+                {"ip": ip, "internal_host": f"http://{ip}", "ha_url": f"http://{ip}:{ha_port}", "browser_url": f"http://{ip}:$port", "name": f"HA ({ip})"}
+                if ip == "192.168.10.2"
+                else None
+            ),
+        ):
+            r_ns = runner.dispatch_http_request(
+                self.store,
+                "POST",
+                "/api/v1/hosts/netscan",
+                body_text=json.dumps({"cidrs": ["192.168.10.0/30"], "ha_port": 8123}),
+            )
+            self.assertEqual(r_ns["statusCode"], 200)
+            ns_data = json.loads(r_ns["body"])
+            self.assertTrue(ns_data["ok"])
+            self.assertEqual(len(ns_data["found"]), 1)
+            self.assertEqual(ns_data["found"][0]["ip"], "192.168.10.2")
+
+        with unittest.mock.patch.object(
             runner,
             "discover_host_instances",
             return_value={"ok": True, "found": []},
@@ -818,4 +839,4 @@ class ClimateSuperadminTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261229T0925Z-8c3d5f2a | tests/test_superadmin.py | add v0.3.4 tests
+# BUILD_END: bld-20261229T1153Z-9d2f4e1a | tests/test_superadmin.py | add /api/v1/hosts/netscan dispatch test

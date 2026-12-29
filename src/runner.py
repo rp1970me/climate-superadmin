@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | src/runner.py
+# FILE_BUILD: bld-20261229T1153Z-9d2f4e1a | src/runner.py
 import json
 import signal
 import threading
@@ -9,7 +9,7 @@ from typing import Any
 
 from cloner import apply_clone, preview_clone
 from config import APP_VERSION, DEFAULT_POLL_INTERVAL_SEC, SUPERADMIN_DB_PATH, SUPERADMIN_HOST, SUPERADMIN_PORT
-from poller import discover_host_instances, normalize_instance_url, pair_instance_controller, poll_all_instances, poll_instance, probe_instance, probe_instance_auto, request_instance_handoff, suggest_instance_id, validate_host_port
+from poller import discover_host_instances, netscan_ha_hosts, normalize_instance_url, pair_instance_controller, poll_all_instances, poll_instance, probe_instance, probe_instance_auto, request_instance_handoff, suggest_instance_id, validate_host_port
 from storage import SuperadminStore
 from web_ui import render_dashboard_page
 
@@ -649,4 +649,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261229T0925Z-8c3d5f2a | src/runner.py | unique ha_id in netscan attach and internal_host in discover
+# BUILD_END: bld-20261229T1153Z-9d2f4e1a | src/runner.py | import netscan_ha_hosts from poller

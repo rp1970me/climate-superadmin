@@ -1,8 +1,8 @@
 {
-  "build_id": "bld-20261229T0925Z-8c3d5f2a",
+  "build_id": "bld-20261229T1153Z-9d2f4e1a",
   "version": "0.3.3",
   "branch": "local",
-  "commit_message": "bld-20261229T0925Z-8c3d5f2a: v0.3.3 listen_ports display, unique netscan ha_id, discover internal_host",
+  "commit_message": "bld-20261229T1153Z-9d2f4e1a: v0.3.3 fix netscan_ha_hosts import in runner.py and add netscan API test",
   "files": [
     ".gitattributes",
     "src/config.py",
