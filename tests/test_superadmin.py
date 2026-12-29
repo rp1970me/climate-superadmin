@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | tests/test_superadmin.py
+# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -482,7 +482,7 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertEqual(self.store.get_probe_ports(), [8098, 8099])
         r_set = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "settings"})
         self.assertEqual(r_set["statusCode"], 200)
-        self.assertIn("Порты для fastprobe", r_set["body"])
+        self.assertIn("Порты и диапазоны для fastprobe", r_set["body"])
 
         r_save_p = runner.dispatch_http_request(
             self.store,
@@ -511,7 +511,8 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertEqual(probed_urls, ["http://smart-ic-1:8098", "http://smart-ic-1:18098"])
 
         cidrs0 = self.store.get_controller_cidrs()
-        self.assertEqual(cidrs0, [{"cidr": "192.168.1.0/24", "enabled": False}])
+        self.assertEqual(cidrs0[0]["cidr"], "192.168.1.0/24")
+        self.assertFalse(cidrs0[0]["enabled"])
         k1 = self.store.get_active_controller_key()
 
         r_sys = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "system"})
@@ -529,7 +530,7 @@ class ClimateSuperadminTests(unittest.TestCase):
             "/action",
             body_text=urllib.parse.urlencode({"action": "save_system_cidrs", "new_cidr": "172.18.0.0/16"}),
         )
-        cidrs1 = self.store.get_controller_cidrs()
+        cidrs1 = [{"cidr": x["cidr"], "enabled": x["enabled"]} for x in self.store.get_controller_cidrs()]
         self.assertEqual(
             cidrs1,
             [
@@ -731,6 +732,90 @@ class ClimateSuperadminTests(unittest.TestCase):
             finally:
                 store.close()
 
+
+    def test_v034_listen_ports_netscan_unique_ha_id_and_discover_internal_host(self) -> None:
+        import urllib.parse
+        import poller
+        import runner
+        from web_ui import render_dashboard_page
+
+        self.store.upsert_ha_host(
+            ha_id="h1",
+            name="Stand",
+            internal_host="http://host.docker.internal",
+            browser_url="http://localhost:$port",
+        )
+        inst = self.store.upsert_instance(
+            instance_id="ic-ports",
+            display_name="IC Ports",
+            service_type="ac",
+            internal_url="http://host.docker.internal:18098",
+            ha_id="h1",
+        )
+        with unittest.mock.patch.object(
+            poller,
+            "http_json_request",
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "db_ok": True,
+                    "ha_ok": True,
+                    "service_type": "smart_ic",
+                    "version": "2.0.56",
+                    "listen_port": 8098,
+                    "listen_ports": ["8098", "8098:18098"],
+                    "health_state": "healthy",
+                },
+                "",
+                "",
+            ),
+        ):
+            snap = poller.poll_instance(inst, store=self.store)
+        self.assertEqual(snap["listen_ports"], "8098, 8098:18098")
+        self.store.save_poll_snapshot(snap)
+        page = render_dashboard_page(self.store)
+        self.assertIn("порты: 8098, 8098:18098", page)
+
+        self.store.upsert_ha_host(
+            ha_id="ha-node-1",
+            name="Existing HA",
+            internal_host="http://ha-node-1",
+        )
+        payload = json.dumps([
+            {
+                "ip": "ha-node-1",
+                "internal_host": "http://ha-node-1",
+                "ha_url": "http://ha-node-1:8123",
+                "browser_url": "http://ha-node-1:$port",
+                "name": "HA Node",
+            }
+        ])
+        r_att = runner.dispatch_http_request(
+            self.store,
+            "POST",
+            "/action",
+            body_text=urllib.parse.urlencode({"action": "attach_netscan_hosts", "selected_ha_hosts_json": payload}),
+        )
+        self.assertEqual(r_att["statusCode"], 303)
+        self.assertEqual(self.store.get_ha_host("ha-node-1")["name"], "Existing HA")
+        self.assertIsNotNone(self.store.get_ha_host("ha-node-1-2"))
+
+        with unittest.mock.patch.object(
+            runner,
+            "discover_host_instances",
+            return_value={"ok": True, "found": []},
+        ) as m_disc:
+            r_disc = runner.dispatch_http_request(
+                self.store,
+                "POST",
+                "/api/v1/ha_hosts/discover",
+                body_text=json.dumps({"internal_host": "http://ha-node-2"}),
+            )
+            self.assertEqual(r_disc["statusCode"], 200)
+            self.assertEqual(m_disc.call_args[0][0]["internal_host"], "http://ha-node-2")
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261228T1712Z-6f3b8d2e | tests/test_superadmin.py | add v0.3.2 tests for host model, $port browser_url, override, and cascade update
+# BUILD_END: bld-20261229T0925Z-8c3d5f2a | tests/test_superadmin.py | add v0.3.4 tests

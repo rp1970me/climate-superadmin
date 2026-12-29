@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | src/poller.py
+# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -42,6 +42,22 @@ def _extract_db_ok(raw_val: Any) -> bool | None:
         ok_val = raw_val.get("ok")
         return None if ok_val is None else bool(ok_val)
     return bool(raw_val)
+
+
+def _format_listen_ports(data: dict[str, Any]) -> str:
+    raw = data.get("listen_ports")
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x).strip() for x in raw if str(x).strip()]
+        if parts:
+            return ", ".join(parts)
+    elif isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    lp = data.get("listen_port")
+    if lp is not None and not isinstance(lp, bool):
+        s = str(lp).strip()
+        if s:
+            return s
+    return ""
 
 
 def _extract_uptime_sec(raw_val: Any) -> int | None:
@@ -407,6 +423,112 @@ def resolve_instance_browser_url(inst: dict[str, Any], ha_host: dict[str, Any] |
     return norm_br
 
 
+
+def probe_ha_host(
+    ip_or_url: str,
+    *,
+    ha_port: int = 8123,
+    timeout: float = 0.8,
+) -> dict[str, Any] | None:
+    raw = str(ip_or_url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        base = f"http://{raw}:{int(ha_port)}"
+        ip_str = raw
+    else:
+        parsed = urllib.parse.urlparse(raw)
+        ip_str = parsed.hostname or raw
+        port = parsed.port or int(ha_port)
+        base = f"{parsed.scheme}://{ip_str}:{port}"
+
+    st, data, _raw, _err = http_json_request(f"{base}/manifest.json", timeout=timeout)
+    if st == 200 and isinstance(data, dict):
+        nm = str(data.get("name") or "").lower()
+        sn = str(data.get("short_name") or "").lower()
+        if "home assistant" in nm or "assistant" in sn:
+            return {
+                "ip": ip_str,
+                "internal_host": f"http://{ip_str}",
+                "ha_url": base,
+                "browser_url": f"http://{ip_str}:$port",
+                "name": f"HA ({ip_str})",
+            }
+
+    st2, _d2, raw2, _err2 = http_json_request(f"{base}/api/", timeout=timeout)
+    if st2 in (200, 401) and ("unauthorized" in str(raw2 or "").lower() or "api running" in str(raw2 or "").lower()):
+        return {
+            "ip": ip_str,
+            "internal_host": f"http://{ip_str}",
+            "ha_url": base,
+            "browser_url": f"http://{ip_str}:$port",
+            "name": f"HA ({ip_str})",
+        }
+    return None
+
+
+def netscan_ha_hosts(
+    cidrs: list[str],
+    *,
+    ha_port: int = 8123,
+    existing_hosts: list[dict[str, Any]] | None = None,
+    timeout: float = 0.8,
+    max_ips: int = 512,
+) -> dict[str, Any]:
+    import ipaddress
+
+    clean_cidrs = [str(c or "").strip() for c in (cidrs or []) if str(c or "").strip()]
+    if not clean_cidrs:
+        return {"ok": False, "error": "Не выбрана ни одна доверенная сеть для Netscan."}
+
+    ips: list[str] = []
+    seen_ips: set[str] = set()
+    scanned: list[str] = []
+    for c_str in clean_cidrs:
+        try:
+            net = SuperadminStore.validate_netscan_cidr(c_str)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        scanned.append(str(net))
+        hosts_iter = [net.network_address] if net.prefixlen == 32 else list(net.hosts())
+        for ip_obj in hosts_iter:
+            s_ip = str(ip_obj)
+            if s_ip not in seen_ips:
+                seen_ips.add(s_ip)
+                ips.append(s_ip)
+                if len(ips) > max_ips:
+                    return {"ok": False, "error": f"Слишком много IP для одного сканирования (максимум {max_ips})."}
+
+    ex_list = existing_hosts or []
+    by_host: dict[str, str] = {}
+    for h in ex_list:
+        hid = str(h.get("ha_id") or "").strip()
+        for key in ("internal_host", "ha_url"):
+            u = str(h.get(key) or "").strip()
+            if u:
+                p = urllib.parse.urlparse(u if "://" in u else f"http://{u}")
+                if p.hostname:
+                    by_host[p.hostname] = hid
+
+    found: list[dict[str, Any]] = []
+    if ips:
+        with ThreadPoolExecutor(max_workers=min(32, len(ips))) as pool:
+            for item in pool.map(lambda ip: probe_ha_host(ip, ha_port=ha_port, timeout=timeout), ips):
+                if item is not None:
+                    ex_id = by_host.get(item["ip"], "")
+                    item["already_added"] = bool(ex_id)
+                    item["existing_ha_id"] = ex_id
+                    found.append(item)
+
+    return {
+        "ok": True,
+        "cidrs_scanned": scanned,
+        "ips_checked": len(ips),
+        "ha_port": int(ha_port),
+        "found": found,
+    }
+
+
 def discover_host_instances(
     ha_host: dict[str, Any],
     *,
@@ -643,6 +765,7 @@ def poll_instance(
         "instance_uuid": str(data.get("instance_uuid") or ""),
         "host_id": str(data.get("host_id") or ""),
         "runtime_mode": str(data.get("runtime_mode") or ""),
+        "listen_ports": _format_listen_ports(data),
         "raw": data,
         "polled_at": now_iso,
     }
@@ -656,4 +779,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261228T1712Z-6f3b8d2e | src/poller.py | add resolve_instance_browser_url with $port support and host internal_host discovery
+# BUILD_END: bld-20261229T0925Z-8c3d5f2a | src/poller.py | extract listen_ports from /health

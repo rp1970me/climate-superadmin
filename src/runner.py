@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | src/runner.py
+# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | src/runner.py
 import json
 import signal
 import threading
@@ -106,6 +106,25 @@ def dispatch_http_request(
         )
         return _json_response(res, status_code=200)
 
+    if clean_path == "/api/v1/hosts/netscan" and m == "POST":
+        try:
+            payload = json.loads(body_text) if body_text.strip() else {}
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        if not isinstance(payload, dict):
+            return _json_response({"ok": False, "error": "invalid_json"}, status_code=400)
+        req_cidrs = payload.get("cidrs")
+        if not isinstance(req_cidrs, list) or not req_cidrs:
+            req_cidrs = [str(c.get("cidr") or "") for c in store.get_controller_cidrs() if c.get("netscan_enabled")]
+        try:
+            ha_port = int(payload.get("ha_port") or 8123)
+        except (TypeError, ValueError):
+            ha_port = 8123
+        if ha_port < 1 or ha_port > 65535:
+            return _json_response({"ok": False, "error": "Некорректный порт HA."}, status_code=400)
+        res = netscan_ha_hosts(req_cidrs, ha_port=ha_port, existing_hosts=store.list_ha_hosts())
+        return _json_response(res, status_code=200 if res.get("ok") else 400)
+
     if clean_path == "/api/v1/ha_hosts/discover" and m == "POST":
         try:
             payload = json.loads(body_text) if body_text.strip() else {}
@@ -120,6 +139,7 @@ def dispatch_http_request(
         if ha_host is None:
             ha_host = {
                 "ha_id": "",
+                "internal_host": str(payload.get("internal_host") or "").strip(),
                 "ha_url": str(payload.get("ha_url") or "").strip(),
                 "browser_url": str(payload.get("browser_url") or "").strip(),
             }
@@ -167,7 +187,9 @@ def dispatch_http_request(
         edit_id = str(q.get("edit_id") or "").strip()
         edit_inst = store.get_instance(edit_id) if edit_id else None
         tab = str(q.get("tab") or "main").strip().lower()
-        if tab not in ("main", "settings", "system"):
+        if tab == "system":
+            tab = "settings"
+        if tab not in ("main", "settings"):
             tab = "main"
         page = render_dashboard_page(
             store,
@@ -185,7 +207,9 @@ def dispatch_http_request(
         msg = ""
         lvl = "ok"
         redir_tab = str(form.get("tab") or "main").strip().lower()
-        if redir_tab not in ("main", "settings", "system"):
+        if redir_tab == "system":
+            redir_tab = "settings"
+        if redir_tab not in ("main", "settings"):
             redir_tab = "main"
 
         if act == "poll_all":
@@ -317,7 +341,7 @@ def dispatch_http_request(
             tgt_id = str(form.get("target_id") or "").strip()
             src = next((i for i in store.list_instances_with_snapshots() if i["instance_id"] == src_id), None)
             tgt = next((i for i in store.list_instances_with_snapshots() if i["instance_id"] == tgt_id), None)
-            prev = preview_clone(src, tgt)
+            prev = preview_clone(src, tgt, store=store)
             page = render_dashboard_page(
                 store,
                 clone_preview=prev,
@@ -343,39 +367,83 @@ def dispatch_http_request(
             except ValueError as exc:
                 msg, lvl = str(exc), "err"
         elif act == "rotate_key":
-            redir_tab = "system"
+            redir_tab = "settings"
             kp = store.rotate_controller_key()
             msg = f"Выпущен новый ключ контроллера: {kp['kid']}."
         elif act == "save_system_cidrs":
-            redir_tab = "system"
+            redir_tab = "settings"
             del_cidr = str(form.get("del_cidr") or "").strip()
             raw_en = form.get("cidr_enabled")
-            if isinstance(raw_en, list):
-                enabled_set = {str(x).strip() for x in raw_en}
-            elif raw_en:
-                enabled_set = {str(raw_en).strip()}
-            else:
-                enabled_set = set()
+            enabled_set = {str(x).strip() for x in raw_en} if isinstance(raw_en, list) else ({str(raw_en).strip()} if raw_en else set())
+            raw_ns = form.get("cidr_netscan")
+            netscan_set = {str(x).strip() for x in raw_ns} if isinstance(raw_ns, list) else ({str(raw_ns).strip()} if raw_ns else set())
             cur_cidrs = store.get_controller_cidrs()
             updated = []
-            for it in cur_cidrs:
-                c_str = str(it.get("cidr") or "").strip()
-                if not c_str or (del_cidr and c_str == del_cidr):
-                    continue
-                updated.append({"cidr": c_str, "enabled": c_str in enabled_set})
-            new_c = str(form.get("new_cidr") or "").strip()
-            if new_c:
-                import ipaddress
-                try:
+            try:
+                for it in cur_cidrs:
+                    c_str = str(it.get("cidr") or "").strip()
+                    if not c_str or (del_cidr and c_str == del_cidr):
+                        continue
+                    lbl_val = str(form.get(f"cidr_label_{c_str}") if f"cidr_label_{c_str}" in form else (it.get("label") or "")).strip()
+                    updated.append({
+                        "cidr": c_str,
+                        "label": lbl_val,
+                        "enabled": c_str in enabled_set,
+                        "netscan_enabled": c_str in netscan_set,
+                    })
+                new_c = str(form.get("new_cidr") or "").strip()
+                if new_c:
+                    import ipaddress
                     norm = str(ipaddress.ip_network(new_c, strict=False))
+                    new_lbl = str(form.get("new_label") or "").strip()
+                    new_ns = str(form.get("new_netscan") or "") in ("1", "true", "on")
                     if not any(x["cidr"] == norm for x in updated):
-                        updated.append({"cidr": norm, "enabled": True})
-                except ValueError:
-                    msg, lvl = f"Некорректный CIDR: {new_c}", "err"
-                    qs = urllib.parse.urlencode({"tab": redir_tab, "msg": msg, "lvl": lvl})
-                    return _redirect(f"/?{qs}")
-            store.set_controller_cidrs(updated)
-            msg = "Список доверенных сетей обновлён."
+                        updated.append({
+                            "cidr": norm,
+                            "label": new_lbl,
+                            "enabled": True,
+                            "netscan_enabled": new_ns,
+                        })
+                store.set_controller_cidrs(updated)
+                msg = "Таблица доверенных сетей обновлена."
+            except ValueError as exc:
+                msg, lvl = f"Ошибка сети: {exc}", "err"
+                qs = urllib.parse.urlencode({"tab": redir_tab, "msg": msg, "lvl": lvl})
+                return _redirect(f"/?{qs}")
+        elif act == "attach_netscan_hosts":
+            raw_sel = str(form.get("selected_ha_hosts_json") or "").strip()
+            try:
+                items = json.loads(raw_sel) if raw_sel else []
+            except (json.JSONDecodeError, TypeError, ValueError):
+                items = []
+            if not isinstance(items, list) or not items:
+                msg, lvl = "Не выбрано ни одного HA-хоста.", "warn"
+            else:
+                existing_ha_ids = {str(h.get("ha_id") or "") for h in store.list_ha_hosts() if h.get("ha_id")}
+                added_cnt = 0
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    ihost = str(it.get("internal_host") or "").strip()
+                    ha_u = str(it.get("ha_url") or "").strip()
+                    if not ihost and not ha_u:
+                        continue
+                    hid = suggest_instance_id(
+                        ihost or ha_u,
+                        display_name=str(it.get("name") or ""),
+                        service_type="ha",
+                        existing_ids=existing_ha_ids,
+                    )
+                    existing_ha_ids.add(hid)
+                    store.upsert_ha_host(
+                        ha_id=hid,
+                        name=str(it.get("name") or hid).strip(),
+                        internal_host=ihost,
+                        ha_url=ha_u,
+                        browser_url=str(it.get("browser_url") or "").strip(),
+                    )
+                    added_cnt += 1
+                msg = f"Добавлено HA-хостов из Netscan: {added_cnt}."
         elif act == "pair_instance":
             iid = str(form.get("instance_id") or "").strip()
             inst = store.get_instance(iid)
@@ -581,4 +649,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261228T1712Z-6f3b8d2e | src/runner.py | host-based probe/save, inherit browser_url on attach, and edit/delete host
+# BUILD_END: bld-20261229T0925Z-8c3d5f2a | src/runner.py | unique ha_id in netscan attach and internal_host in discover

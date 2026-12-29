@@ -1,11 +1,16 @@
 {
-  "build_id": "bld-20261228T1622Z-5e8d3b2a",
-  "version": "0.3.0",
+  "build_id": "bld-20261229T0925Z-8c3d5f2a",
+  "version": "0.3.3",
   "branch": "local",
-  "commit_message": "bld-20261228T1622Z-5e8d3b2a: v0.3.0 fix cryptography install in CI gate and Dockerfile",
+  "commit_message": "bld-20261229T0925Z-8c3d5f2a: v0.3.3 listen_ports display, unique netscan ha_id, discover internal_host",
   "files": [
-    ".github/workflows/deploy.yml",
-    "Dockerfile",
+    ".gitattributes",
+    "src/config.py",
+    "src/storage.py",
+    "src/poller.py",
+    "src/runner.py",
+    "src/web_ui.py",
+    "tests/test_superadmin.py",
     "build_manifest.json"
   ],
   "post_deploy": ""

@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1712Z-6f3b8d2e | src/storage.py
+# FILE_BUILD: bld-20261229T0925Z-8c3d5f2a | src/storage.py
 import ipaddress
 import json
 import sqlite3
@@ -155,6 +155,7 @@ class SuperadminStore:
                 ("instance_uuid", "TEXT NOT NULL DEFAULT ''"),
                 ("host_id", "TEXT NOT NULL DEFAULT ''"),
                 ("runtime_mode", "TEXT NOT NULL DEFAULT ''"),
+                ("listen_ports", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in snap_cols:
                     self._conn.execute(f"ALTER TABLE poll_snapshots ADD COLUMN {col_name} {col_def}")
@@ -333,8 +334,8 @@ class SuperadminStore:
                     instance_name, ha_location_name, service_type, appliance_type, uptime_sec,
                     sandbox, db_ok, ha_ok, rooms_count, last_cron_at, last_cron_ok,
                     health_state, health_reason, raw_json, polled_at,
-                    instance_uuid, host_id, runtime_mode
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    instance_uuid, host_id, runtime_mode, listen_ports
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     iid,
@@ -360,6 +361,7 @@ class SuperadminStore:
                     str(snap.get("instance_uuid") or ""),
                     str(snap.get("host_id") or ""),
                     str(snap.get("runtime_mode") or ""),
+                    str(snap.get("listen_ports") or ""),
                 ),
             )
 
@@ -375,7 +377,7 @@ class SuperadminStore:
                     p.appliance_type, p.uptime_sec,
                     p.sandbox, p.db_ok, p.ha_ok, p.rooms_count,
                     p.last_cron_at, p.last_cron_ok,
-                    p.health_state, p.health_reason, p.polled_at
+                    p.health_state, p.health_reason, p.polled_at, p.listen_ports
                 FROM instances i
                 LEFT JOIN poll_snapshots p ON p.instance_id = i.instance_id
                 ORDER BY i.sort_order ASC, i.instance_id ASC
@@ -408,24 +410,8 @@ class SuperadminStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def get_probe_ports(self) -> list[int]:
-        raw = self.get_setting("fastprobe_ports", "")
-        if not raw.strip():
-            return [8098, 8099]
-        out: list[int] = []
-        for part in raw.replace(";", ",").split(","):
-            s = part.strip()
-            if not s:
-                continue
-            try:
-                p = int(s)
-                if 1 <= p <= 65535 and p not in out:
-                    out.append(p)
-            except ValueError:
-                continue
-        return out or [8098, 8099]
-
-    def set_probe_ports(self, raw: Any) -> list[int]:
+    @staticmethod
+    def parse_probe_ports(raw: Any, *, max_ports: int = 64) -> list[int]:
         if isinstance(raw, (list, tuple)):
             parts = [str(x).strip() for x in raw]
         else:
@@ -434,23 +420,68 @@ class SuperadminStore:
         for s in parts:
             if not s:
                 continue
-            try:
-                p = int(s)
-            except ValueError as exc:
-                raise ValueError(f"Некорректный порт: {s}") from exc
-            if p < 1 or p > 65535:
-                raise ValueError(f"Порт вне диапазона 1-65535: {p}")
-            if p not in out:
-                out.append(p)
+            if "-" in s:
+                bounds = [b.strip() for b in s.split("-", 1)]
+                if len(bounds) != 2 or not bounds[0] or not bounds[1]:
+                    raise ValueError(f"Некорректный диапазон портов: {s}")
+                try:
+                    p_start = int(bounds[0])
+                    p_end = int(bounds[1])
+                except ValueError as exc:
+                    raise ValueError(f"Некорректный диапазон портов: {s}") from exc
+                if p_start < 1 or p_end > 65535 or p_start > p_end:
+                    raise ValueError(f"Диапазон портов вне 1-65535 или перевёрнут: {s}")
+                if (p_end - p_start + 1) > max_ports:
+                    raise ValueError(f"Слишком широкий диапазон {s} (максимум {max_ports} портов).")
+                for p in range(p_start, p_end + 1):
+                    if p not in out:
+                        out.append(p)
+                        if len(out) > max_ports:
+                            raise ValueError(f"Слишком много портов для fastprobe (максимум {max_ports}).")
+            else:
+                try:
+                    p = int(s)
+                except ValueError as exc:
+                    raise ValueError(f"Некорректный порт: {s}") from exc
+                if p < 1 or p > 65535:
+                    raise ValueError(f"Порт вне диапазона 1-65535: {p}")
+                if p not in out:
+                    out.append(p)
+                    if len(out) > max_ports:
+                        raise ValueError(f"Слишком много портов для fastprobe (максимум {max_ports}).")
         if not out:
             raise ValueError("Укажите хотя бы один порт для fastprobe.")
+        return out
+
+    def get_probe_ports(self) -> list[int]:
+        raw = self.get_setting("fastprobe_ports", "")
+        if not raw.strip():
+            return [8098, 8099]
+        try:
+            return self.parse_probe_ports(raw, max_ports=64)
+        except ValueError:
+            return [8098, 8099]
+
+    def set_probe_ports(self, raw: Any) -> list[int]:
+        out = self.parse_probe_ports(raw, max_ports=64)
         self.set_setting("fastprobe_ports", ",".join(str(p) for p in out))
         return out
+
+    @staticmethod
+    def validate_netscan_cidr(cidr_str: str) -> ipaddress.IPv4Network:
+        net = ipaddress.ip_network(str(cidr_str or "").strip(), strict=False)
+        if not isinstance(net, ipaddress.IPv4Network):
+            raise ValueError(f"Netscan поддерживает только IPv4-подсети: {cidr_str}")
+        if net.is_unspecified or net.is_loopback or net.is_multicast:
+            raise ValueError(f"Подсеть {net} запрещена для Netscan.")
+        if net.prefixlen < 24:
+            raise ValueError(f"Подсеть {net} слишком широкая для Netscan (максимум /24).")
+        return net
 
     def get_controller_cidrs(self) -> list[dict[str, Any]]:
         raw = self.get_setting("controller_cidrs_json", "")
         if not raw.strip():
-            return [{"cidr": "192.168.1.0/24", "enabled": False}]
+            return [{"cidr": "192.168.1.0/24", "label": "Локальная сеть", "enabled": False, "netscan_enabled": False}]
         try:
             items = json.loads(raw)
         except (json.JSONDecodeError, TypeError, ValueError):
@@ -470,9 +501,16 @@ class SuperadminStore:
             if norm in seen:
                 continue
             seen.add(norm)
-            out.append({"cidr": norm, "enabled": bool(it.get("enabled", False))})
+            out.append(
+                {
+                    "cidr": norm,
+                    "label": str(it.get("label") or "").strip(),
+                    "enabled": bool(it.get("enabled", False)),
+                    "netscan_enabled": bool(it.get("netscan_enabled", False)),
+                }
+            )
         if not out:
-            return [{"cidr": "192.168.1.0/24", "enabled": False}]
+            return [{"cidr": "192.168.1.0/24", "label": "Локальная сеть", "enabled": False, "netscan_enabled": False}]
         return out
 
     def set_controller_cidrs(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -486,7 +524,17 @@ class SuperadminStore:
             if norm in seen:
                 continue
             seen.add(norm)
-            out.append({"cidr": norm, "enabled": bool(it.get("enabled", False))})
+            ns_en = bool(it.get("netscan_enabled", False))
+            if ns_en:
+                self.validate_netscan_cidr(norm)
+            out.append(
+                {
+                    "cidr": norm,
+                    "label": str(it.get("label") or "").strip(),
+                    "enabled": bool(it.get("enabled", False)),
+                    "netscan_enabled": ns_en,
+                }
+            )
         self.set_setting("controller_cidrs_json", json.dumps(out, ensure_ascii=False))
         return out
 
@@ -616,4 +664,4 @@ class SuperadminStore:
             else:
                 self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
             return cur.rowcount > 0
-# BUILD_END: bld-20261228T1712Z-6f3b8d2e | src/storage.py | add internal_host attribute to hosts, cascade internal_url update, optional ha_url
+# BUILD_END: bld-20261229T0925Z-8c3d5f2a | src/storage.py | store listen_ports in poll_snapshots
