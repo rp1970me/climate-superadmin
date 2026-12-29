@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1320Z-6b2e8a4d | tests/test_superadmin.py
+# FILE_BUILD: bld-20261229T1525Z-9e4a1c3b | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -395,7 +395,7 @@ class ClimateSuperadminTests(unittest.TestCase):
         r_ui = runner.dispatch_http_request(self.store, "GET", "/")
         body = r_ui["body"]
         self.assertEqual(r_ui["statusCode"], 200)
-        for attr in ("Открыть", "Опросить", "Редактировать", "Удалить"):
+        for attr in ("Опросить", "Редактировать", "Удалить"):
             self.assertIn(f"title=\x22{attr}\x22", body)
         self.assertIn("value=\x22delete_instance\x22", body)
         self.assertIn("Удалить инстанс", body)
@@ -939,6 +939,72 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertNotIn("Alpha AC", tbody)
 
 
+
+    def test_v036_auth_filter_key_badges_and_clone_history_format(self) -> None:
+        from cloner import apply_clone
+        from storage import SuperadminStore
+
+        store = SuperadminStore(":memory:")
+        try:
+            store.upsert_ha_host(
+                ha_id="ha-prod",
+                name="HAOS Prod",
+                internal_host="http://ha-prod.local",
+                ha_url="http://ha-prod.local:8123",
+                browser_url="http://ha-prod.local:$port",
+            )
+            store.upsert_instance(
+                instance_id="ac-paired",
+                display_name="Living",
+                service_type="ac",
+                internal_url="http://ha-prod.local:8098",
+                ha_id="ha-prod",
+                trusted_kid="sa-111",
+            )
+            store.upsert_instance(
+                instance_id="ac-unpaired",
+                display_name="Bedroom",
+                service_type="ac",
+                internal_url="http://ha-prod.local:18098",
+                ha_id="ha-prod",
+                trusted_kid="",
+            )
+
+            r_all = runner.dispatch_http_request(store, "GET", "/")
+            self.assertEqual(r_all["statusCode"], 200)
+            self.assertIn('id="fFilterAuth"', r_all["body"])
+            self.assertIn("Авторизован", r_all["body"])
+            self.assertIn("Не авторизован", r_all["body"])
+            self.assertNotIn("Ed25519", r_all["body"])
+
+            r_p = runner.dispatch_http_request(store, "GET", "/", query_params={"tab": "main", "auth": "paired"})
+            tbody_p = r_p["body"].split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+            self.assertIn("Living", tbody_p)
+            self.assertNotIn("Bedroom", tbody_p)
+
+            r_u = runner.dispatch_http_request(store, "GET", "/", query_params={"tab": "main", "auth": "unpaired"})
+            tbody_u = r_u["body"].split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+            self.assertIn("Bedroom", tbody_u)
+            self.assertNotIn("Living", tbody_u)
+
+            def _fake_http(url, method="GET", body_text=None, headers=None, timeout=5.0):
+                if "/backup" in url:
+                    b = {"schema": "v1", "devices": [{"id": "d1"}]}
+                    return 200, b, json.dumps(b), ""
+                return 200, {"ok": True, "counts": {"devices": 1}}, "{}", ""
+
+            src_i = store.get_instance("ac-paired")
+            tgt_i = store.get_instance("ac-unpaired")
+            with unittest.mock.patch("cloner.http_json_request", side_effect=_fake_http):
+                res = apply_clone(store, src_i, tgt_i)
+            self.assertTrue(res["ok"])
+            self.assertIn("Living(HAOS Prod) -> Bedroom(HAOS Prod)", res["summary"])
+            r_hist = runner.dispatch_http_request(store, "GET", "/")
+            self.assertIn("Living(HAOS Prod) -&gt; Bedroom(HAOS Prod)", r_hist["body"])
+        finally:
+            store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261229T1320Z-6b2e8a4d | tests/test_superadmin.py | add v0.3.5 tests for host sort, type filter, host badge, clickable ha_url, and browser_url inheritance
+# BUILD_END: bld-20261229T1525Z-9e4a1c3b | tests/test_superadmin.py | add v0.3.6 UI, auth filter, and clone history tests

@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1320Z-6b2e8a4d | src/web_ui.py
+# FILE_BUILD: bld-20261229T1525Z-9e4a1c3b | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -110,6 +110,12 @@ _ICON_KEY = (
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path></svg>'
 )
+_ICON_KEY_OFF = (
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>'
+    '<line x1="2" y1="2" x2="22" y2="22"></line></svg>'
+)
 
 
 def _inst_to_modal_dict(inst: dict[str, Any]) -> dict[str, Any]:
@@ -150,6 +156,7 @@ def render_dashboard_page(
     discover_ha_id: str = "",
     filter_ha_id: str = "",
     filter_service_type: str = "",
+    filter_auth: str = "",
 ) -> str:
     instances = store.list_instances_with_snapshots()
     ha_hosts = store.list_ha_hosts()
@@ -190,6 +197,9 @@ def render_dashboard_page(
     clean_filter_type = str(filter_service_type or "").strip().lower()
     if clean_filter_type not in ("ac", "ventilation"):
         clean_filter_type = ""
+    clean_filter_auth = str(filter_auth or "").strip().lower()
+    if clean_filter_auth not in ("paired", "unpaired"):
+        clean_filter_auth = ""
 
     filtered_instances = list(sorted_instances)
     if clean_filter_ha == "__none__":
@@ -201,12 +211,16 @@ def render_dashboard_page(
             i for i in filtered_instances
             if str(i.get("effective_type") or i.get("service_type") or "ac").strip().lower() == clean_filter_type
         ]
+    if clean_filter_auth == "paired":
+        filtered_instances = [i for i in filtered_instances if str(i.get("trusted_kid") or "").strip()]
+    elif clean_filter_auth == "unpaired":
+        filtered_instances = [i for i in filtered_instances if not str(i.get("trusted_kid") or "").strip()]
 
     rows_html = ""
     if not filtered_instances:
         empty_msg = (
             'По выбранным фильтрам инстансов нет. <a href="/?tab=main">Показать все</a>'
-            if (clean_filter_ha or clean_filter_type) and instances
+            if (clean_filter_ha or clean_filter_type or clean_filter_auth) and instances
             else 'Инстансы не настроены. Нажмите <b>+ Добавить инстанс</b>.'
         )
         rows_html = (
@@ -242,11 +256,17 @@ def render_dashboard_page(
 
             trusted_kid = str(inst.get("trusted_kid") or "").strip()
             open_href = f"/handoff?instance_id={urllib.parse.quote(iid)}" if trusted_kid else ext_url
-            pair_badge = (
-                f' <span class="badge on" title="Привязан ключом {html.escape(trusted_kid, quote=True)}">Ed25519</span>'
-                if trusted_kid
-                else ""
-            )
+            pair_onclick = f"openPairModal({html.escape(json.dumps(iid, ensure_ascii=False), quote=True)}, {html.escape(json.dumps(eff_name, ensure_ascii=False), quote=True)})"
+            if trusted_kid:
+                pair_badge = (
+                    f' <button type="button" class="badge on" style="border:0;cursor:pointer;vertical-align:middle;display:inline-flex;align-items:center;" '
+                    f'onclick="{pair_onclick}" title="Авторизован — нажмите для перепривязки" aria-label="Авторизован">{_ICON_KEY}</button>'
+                )
+            else:
+                pair_badge = (
+                    f' <button type="button" class="badge neutral" style="border:0;cursor:pointer;vertical-align:middle;display:inline-flex;align-items:center;" '
+                    f'onclick="{pair_onclick}" title="Не авторизован — нажмите для привязки" aria-label="Не авторизован">{_ICON_KEY_OFF}</button>'
+                )
             name_cell = (
                 f'<div class="inst-title"><a href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener">{html.escape(eff_name)}</a>{pair_badge}</div>'
                 f'<div class="sub-meta">{" · ".join(meta_parts)}</div>'
@@ -258,8 +278,6 @@ def render_dashboard_page(
 
             actions_cell = (
                 f'<div class="row-actions">'
-                f'<a class="btn sm icon-btn" href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener" title="Открыть" aria-label="Открыть">{_ICON_OPEN}</a>'
-                f'<button type="button" class="btn sm icon-btn" onclick="openPairModal({html.escape(json.dumps(iid, ensure_ascii=False), quote=True)}, {html.escape(json.dumps(eff_name, ensure_ascii=False), quote=True)})" title="Привязать контроллер" aria-label="Привязать контроллер">{_ICON_KEY}</button>'
                 f'<form method="post" action="/action" style="margin:0;">'
                 f'<input type="hidden" name="action" value="poll_one">'
                 f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
@@ -295,17 +313,30 @@ def render_dashboard_page(
                 f"</tr>"
             )
 
+    def _fmt_inst_host(inst_item: dict[str, Any] | None, fallback_id: str = "") -> str:
+        if not inst_item:
+            return fallback_id or "—"
+        iname = str(inst_item.get("effective_name") or inst_item.get("instance_id") or fallback_id).strip()
+        hid = str(inst_item.get("ha_id") or "").strip()
+        if hid:
+            hobj = ha_hosts_by_id.get(hid)
+            hname = str((hobj.get("name") if hobj else "") or hid).strip()
+            if hname:
+                return f"{iname}({hname})"
+        return iname
+
+    inst_by_id = {str(i.get("instance_id") or ""): i for i in instances}
     src_opts = "".join(
         f'<option value="{html.escape(str(i["instance_id"]), quote=True)}" {"selected" if i["instance_id"] == clone_src else ""}>'
-        f'{html.escape(str(i["effective_name"]))} ({html.escape(str(i["instance_id"]))} · { "Рек." if i["effective_type"] == "ventilation" else "Конд." })'
+        f'{html.escape(_fmt_inst_host(i, str(i["instance_id"])))} · { "Рек." if i["effective_type"] == "ventilation" else "Конд." }'
         f"</option>"
-        for i in instances
+        for i in sorted_instances
     )
     tgt_opts = "".join(
         f'<option value="{html.escape(str(i["instance_id"]), quote=True)}" {"selected" if i["instance_id"] == clone_tgt else ""}>'
-        f'{html.escape(str(i["effective_name"]))} ({html.escape(str(i["instance_id"]))} · { "Рек." if i["effective_type"] == "ventilation" else "Конд." })'
+        f'{html.escape(_fmt_inst_host(i, str(i["instance_id"])))} · { "Рек." if i["effective_type"] == "ventilation" else "Конд." }'
         f"</option>"
-        for i in instances
+        for i in sorted_instances
     )
 
     preview_html = ""
@@ -314,7 +345,7 @@ def render_dashboard_page(
             c = clone_preview.get("counts") or {}
             preview_html = f"""
             <div class="preview-box">
-              <div><strong>Предпросмотр переноса:</strong> <code>{html.escape(clone_src)}</code> &rarr; <code>{html.escape(clone_tgt)}</code></div>
+              <div><strong>Предпросмотр переноса:</strong> <code>{html.escape(_fmt_inst_host(inst_by_id.get(clone_src), clone_src))}</code> &rarr; <code>{html.escape(_fmt_inst_host(inst_by_id.get(clone_tgt), clone_tgt))}</code></div>
               <div class="sub-meta" style="margin-top:6px;">
                 Пар: <b>{c.get('devices', 0)}</b> · Пультов: <b>{c.get('remotes', 0)}</b> ·
                 Кондиционеров: <b>{c.get('air_conditioners', 0)}</b> · Профилей: <b>{c.get('room_profiles', 0)}</b> ·
@@ -335,11 +366,20 @@ def render_dashboard_page(
         else:
             preview_html = f'<div class="alert err" style="margin-top:10px;">{html.escape(str(clone_preview.get("error") or "Ошибка"))}</div>'
 
+    def _fmt_hist_summary(h_row: dict[str, Any]) -> str:
+        raw_sum = str(h_row.get("summary") or "")
+        s_lbl = _fmt_inst_host(inst_by_id.get(str(h_row.get("source_id") or "")), str(h_row.get("source_id") or ""))
+        t_lbl = _fmt_inst_host(inst_by_id.get(str(h_row.get("target_id") or "")), str(h_row.get("target_id") or ""))
+        if raw_sum.startswith("Перенесено целиком (") and "): " in raw_sum:
+            tail = raw_sum.split("): ", 1)[1]
+            return f"Перенесено целиком ({s_lbl} -> {t_lbl}): {tail}"
+        return raw_sum
+
     hist_html = ""
     if history:
         items_h = "".join(
             f'<div class="hist-item"><span class="badge {"on" if h["ok"] else "err"}">{"ОК" if h["ok"] else "Ошибка"}</span> '
-            f'<span class="mono">{html.escape(_fmt_ts(h["created_at"]))}</span> — {html.escape(str(h["summary"]))}</div>'
+            f'<span class="mono">{html.escape(_fmt_ts(h["created_at"]))}</span> — {html.escape(_fmt_hist_summary(h))}</div>'
             for h in history
         )
         hist_html = f'<div style="margin-top:14px;"><div class="sub-meta" style="margin-bottom:6px;"><b>Последние переносы:</b></div>{items_h}</div>'
@@ -411,9 +451,14 @@ def render_dashboard_page(
         f'<option value="ventilation" {"selected" if clean_filter_type == "ventilation" else ""}>Рекуператор</option>',
     ])
 
+    auth_filter_opts = (
+        f'<option value="" {"selected" if not clean_filter_auth else ""}>Все</option>'
+        f'<option value="paired" {"selected" if clean_filter_auth == "paired" else ""}>Авторизован</option>'
+        f'<option value="unpaired" {"selected" if clean_filter_auth == "unpaired" else ""}>Не авторизован</option>'
+    )
     inst_count_label = (
         f"{len(filtered_instances)} из {len(instances)}"
-        if (clean_filter_ha or clean_filter_type)
+        if (clean_filter_ha or clean_filter_type or clean_filter_auth)
         else f"{len(instances)}"
     )
 
@@ -443,6 +488,8 @@ def render_dashboard_page(
           <select id="fFilterHaId" onchange="applyInstFilters()">{ha_filter_opts}</select>
           <label class="sub-meta" for="fFilterServiceType" style="margin-left:6px;">Тип:</label>
           <select id="fFilterServiceType" onchange="applyInstFilters()">{type_filter_opts}</select>
+          <label class="sub-meta" for="fFilterAuth" style="margin-left:6px;">Авторизация:</label>
+          <select id="fFilterAuth" onchange="applyInstFilters()">{auth_filter_opts}</select>
         </div>
         <div class="inline-row">
           <span class="sub-meta">Автоопрос каждые <b>{poll_sec}</b> с</span>
@@ -871,11 +918,14 @@ def render_dashboard_page(
     function applyInstFilters() {{
       var hEl = document.getElementById('fFilterHaId');
       var tEl = document.getElementById('fFilterServiceType');
+      var aEl = document.getElementById('fFilterAuth');
       var hVal = hEl ? String(hEl.value || '').trim() : '';
       var tVal = tEl ? String(tEl.value || '').trim() : '';
+      var aVal = aEl ? String(aEl.value || '').trim() : '';
       var qs = ['tab=main'];
       if (hVal) qs.push('ha_id=' + encodeURIComponent(hVal));
       if (tVal) qs.push('service_type=' + encodeURIComponent(tVal));
+      if (aVal) qs.push('auth=' + encodeURIComponent(aVal));
       window.location.href = '/?' + qs.join('&');
     }}
     var _haHostScanCandidates = [];
@@ -1516,4 +1566,4 @@ def render_dashboard_page(
 </body>
 </html>
 """
-# BUILD_END: bld-20261229T1320Z-6b2e8a4d | src/web_ui.py | sort instances by host, add type filter, uniform host badges, clickable ha_url, remove auto_discover checkbox
+# BUILD_END: bld-20261229T1525Z-9e4a1c3b | src/web_ui.py | add auth filter, key/crossed-key badges, simplify row actions

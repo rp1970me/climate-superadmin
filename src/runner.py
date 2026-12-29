@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1320Z-6b2e8a4d | src/runner.py
+# FILE_BUILD: bld-20261229T1525Z-9e4a1c3b | src/runner.py
 import json
 import signal
 import threading
@@ -204,6 +204,9 @@ def dispatch_http_request(
         filter_service_type = str(q.get("service_type") or "").strip().lower()
         if filter_service_type not in ("ac", "ventilation"):
             filter_service_type = ""
+        filter_auth = str(q.get("auth") or "").strip().lower()
+        if filter_auth not in ("paired", "unpaired"):
+            filter_auth = ""
         page = render_dashboard_page(
             store,
             active_tab=tab,
@@ -213,6 +216,7 @@ def dispatch_http_request(
             discover_ha_id=str(q.get("discover_ha_id") or "").strip(),
             filter_ha_id=filter_ha_id,
             filter_service_type=filter_service_type,
+            filter_auth=filter_auth,
         )
         return _html_response(page)
 
@@ -662,4 +666,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261229T1320Z-6b2e8a4d | src/runner.py | inherit host browser_url on attach, remove auto_discover redirect and env seed, add service_type filter
+# BUILD_END: bld-20261229T1525Z-9e4a1c3b | src/runner.py | pass auth filter to dashboard

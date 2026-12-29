@@ -1,11 +1,11 @@
 {
-  "build_id": "bld-20261229T1320Z-6b2e8a4d",
-  "version": "0.3.5",
+  "build_id": "bld-20261229T1525Z-9e4a1c3b",
+  "version": "0.3.6",
   "branch": "local",
-  "commit_message": "bld-20261229T1320Z-6b2e8a4d: v0.3.5 host-sorted instances, type filter, uniform host badges, clickable ha_url, inherit browser_url, no env seed",
+  "commit_message": "bld-20261229T1525Z-9e4a1c3b: v0.3.6 auth filter, key/crossed-key badges, simplified row actions, and Instance(host) clone history",
   "files": [
-    "docker-compose.example.yml",
     "src/config.py",
+    "src/cloner.py",
     "src/runner.py",
     "src/web_ui.py",
     "tests/test_superadmin.py",
