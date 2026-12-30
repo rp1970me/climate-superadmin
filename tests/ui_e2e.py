@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1325Z-e2e3e4f5 | tests/ui_e2e.py
+# FILE_BUILD: bld-20261230T1345Z-e2e3f6a7 | tests/ui_e2e.py
 """Headless browser UI E2E smoke tests for Climate Superadmin."""
 
 from __future__ import annotations
@@ -112,12 +112,16 @@ def run_e2e() -> None:
                     assert page.locator("#pairModal.open").count() == 0
 
                     allow_http_console_err = True
-                    page.locator("a[data-instance-id='prana-1']").click()
+                    with page.expect_response(lambda r: "/api/v1/handoff" in r.url, timeout=5000):
+                        page.locator("a[data-instance-id='prana-1']").click()
                     page.locator("#inlineFlashBanner").wait_for(state="visible", timeout=5000)
                     assert len(ctx.pages) == 1, "Handoff error must not open a new tab"
 
-                    page.locator("button[aria-label='Скачать логи']").first.click()
+                    page.evaluate("() => { const b = document.getElementById('inlineFlashBanner'); if (b && b.parentNode) b.parentNode.removeChild(b); }")
+                    with page.expect_response(lambda r: "/download/logs" in r.url, timeout=5000):
+                        page.locator("button[aria-label='Скачать логи']").first.click()
                     page.locator("#inlineFlashBanner").wait_for(state="visible", timeout=5000)
+                    page.wait_for_timeout(100)
                     allow_http_console_err = False
 
                     with page.expect_navigation(wait_until="networkidle"):
@@ -159,4 +163,4 @@ def run_e2e() -> None:
 
 if __name__ == "__main__":
     run_e2e()
-# BUILD_END: bld-20261230T1325Z-e2e3e4f5 | tests/ui_e2e.py | ignore expected 401/403 console logs on negative fetch checks and add failure diagnostics
+# BUILD_END: bld-20261230T1345Z-e2e3f6a7 | tests/ui_e2e.py | wait for negative fetch responses and clear previous inlineFlashBanner
