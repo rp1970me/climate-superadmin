@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261228T1622Z-5e8d3b2a | .github/workflows/deploy.yml
+# FILE_BUILD: bld-20261230T1240Z-c3d4e5f6 | .github/workflows/deploy.yml
 name: CI Gate (climate-superadmin)
 
 on:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  ci-gate:
+  ci-gate-superadmin:
     runs-on: ubuntu-latest
 
     steps:
@@ -215,4 +215,4 @@ jobs:
           DEBUG: 'false'
           TZ: 'Europe/Podgorica'
         run: python3 -m unittest discover -s tests -v
-# BUILD_END: bld-20261228T1622Z-5e8d3b2a | .github/workflows/deploy.yml | install cryptography before running offline unit tests
+# BUILD_END: bld-20261230T1240Z-c3d4e5f6 | .github/workflows/deploy.yml | use project-specific job name ci-gate-superadmin

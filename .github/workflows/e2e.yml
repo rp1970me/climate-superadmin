@@ -1,11 +1,11 @@
-# FILE_BUILD: bld-20261230T1215Z-e2e3c3d3 | .github/workflows/e2e.yml
-name: UI E2E (Playwright)
+# FILE_BUILD: bld-20261230T1240Z-c3d4e5f6 | .github/workflows/e2e.yml
+name: UI E2E (climate-superadmin)
 
 on:
   workflow_dispatch:
 
 jobs:
-  ui-e2e:
+  ui-e2e-superadmin:
     runs-on: ubuntu-latest
 
     steps:
@@ -37,4 +37,4 @@ jobs:
           python3 -m playwright install chromium
           python3 -m playwright install-deps chromium
           python3 tests/ui_e2e.py
-# BUILD_END: bld-20261230T1215Z-e2e3c3d3 | .github/workflows/e2e.yml | dedicated manual Playwright UI E2E workflow
+# BUILD_END: bld-20261230T1240Z-c3d4e5f6 | .github/workflows/e2e.yml | use project-specific job name ui-e2e-superadmin

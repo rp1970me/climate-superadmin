@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | src/ui_assets.py
+# FILE_BUILD: bld-20261230T1240Z-c3d4e5f6 | src/ui_assets.py
 DASHBOARD_CSS = r"""  :root {
     --bg: #f4f6f8;
     --card: #ffffff;
@@ -209,7 +209,7 @@ _DASHBOARD_JS_TMPL = r"""    var _isEditMode = false;
     }
 
     function splitHostPort(rawUrl) {
-      var s = String(rawUrl || '').trim().replace(/\\/+$/, '');
+      var s = String(rawUrl || '').trim().replace(/\/+$/, '');
       if (!s) return { host: '', port: '' };
       var hasScheme = s.indexOf('://') !== -1;
       try {
@@ -231,7 +231,7 @@ _DASHBOARD_JS_TMPL = r"""    var _isEditMode = false;
       var p = String(portVal || '').trim();
       if (!hid) return { ok: false, field: 'fHaId', msg: 'Выберите хост (или сначала создайте его).' };
       if (p) {
-        if (!/^\\d+$/.test(p) || Number(p) < 1 || Number(p) > 65535) {
+        if (!/^\d+$/.test(p) || Number(p) < 1 || Number(p) > 65535) {
           return { ok: false, field: 'fPort', msg: 'Порт должен быть целым числом от 1 до 65535.' };
         }
       } else if (!autoPort) {
@@ -814,4 +814,4 @@ def render_dashboard_script(init_edit_json: str, discover_ha_id_json: str) -> st
         .replace("__INIT_EDIT_JSON__", init_edit_json)
         .replace("__DISCOVER_HA_ID_JSON__", discover_ha_id_json)
     )
-# BUILD_END: bld-20261230T1200Z-4d9e2a1c | src/ui_assets.py | extract dashboard CSS and JS assets from web_ui
+# BUILD_END: bld-20261230T1240Z-c3d4e5f6 | src/ui_assets.py | fix regex escaping in raw JS template

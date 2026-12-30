@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | tests/test_superadmin.py
+# FILE_BUILD: bld-20261230T1240Z-c3d4e5f6 | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1128,6 +1128,27 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertEqual(r_unk["statusCode"], 303)
         self.assertIn("lvl=warn", r_unk["headers"]["Location"])
 
+
+    def test_v0311_dashboard_js_syntax_valid(self) -> None:
+        import re
+        import shutil
+        import subprocess
+        import tempfile
+        from web_ui import render_dashboard_page
+        html_out = render_dashboard_page(self.store)
+        m = re.search(r"<script>(.*)</script>", html_out, re.DOTALL)
+        self.assertIsNotNone(m)
+        js_code = m.group(1) if m else ""
+        self.assertIn("openInstModal", js_code)
+        node_bin = shutil.which("node")
+        if node_bin:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as tf:
+                tf.write(js_code)
+                tf.flush()
+                res = subprocess.run([node_bin, "--check", tf.name], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261230T1200Z-4d9e2a1c | tests/test_superadmin.py | add v0.3.10 decomposition and orphan snapshot cleanup tests
+# BUILD_END: bld-20261230T1240Z-c3d4e5f6 | tests/test_superadmin.py | add JS syntax validation test via node --check
