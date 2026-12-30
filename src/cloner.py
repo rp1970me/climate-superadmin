@@ -1,9 +1,9 @@
-# FILE_BUILD: bld-20261229T1525Z-9e4a1c3b | src/cloner.py
+# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | src/cloner.py
 import json
 from typing import Any
 
 from config import HTTP_TIMEOUT_SEC
-from poller import build_controller_auth_headers, http_json_request
+from poller import build_controller_auth_headers, handle_controller_auth_error, http_json_request
 from storage import SuperadminStore, normalize_service_type
 
 
@@ -59,7 +59,9 @@ def preview_clone(
     hdrs = build_controller_auth_headers(store, source_inst)
     status, data, raw, err = http_json_request(f"{src_url}/api/v1/settings/backup", headers=hdrs, timeout=timeout)
     if status != 200 or not isinstance(data, dict):
-        detail = (data.get("error") if isinstance(data, dict) else "") or err or f"HTTP {status}"
+        err_code = str(data.get("error") or "") if isinstance(data, dict) else ""
+        handle_controller_auth_error(store, source_inst, status, err_code)
+        detail = err_code or err or f"HTTP {status}"
         if status == 401 and not str(source_inst.get("trusted_kid") or "").strip():
             detail = f"{detail} (инстанс не авторизован ключом — нажмите на иконку перечёркнутого ключа)"
         return {"ok": False, "error": f"Не удалось получить бэкап с источника: {detail}"}
@@ -99,7 +101,9 @@ def apply_clone(
         timeout=timeout,
     )
     if status != 200 or not isinstance(data, dict) or not data.get("ok"):
-        detail = (data.get("error") if isinstance(data, dict) else "") or err or f"HTTP {status}"
+        err_code = str(data.get("error") or "") if isinstance(data, dict) else ""
+        handle_controller_auth_error(store, target_inst, status, err_code)
+        detail = err_code or err or f"HTTP {status}"
         if status == 401 and not str(target_inst.get("trusted_kid") or "").strip():
             detail = f"{detail} (целевой инстанс не авторизован ключом)"
         msg = f"Ошибка применения настроек на {tgt_lbl}: {detail}"
@@ -115,4 +119,4 @@ def apply_clone(
     )
     store.add_clone_history(source_id=src_id, target_id=tgt_id, mode="full", ok=True, summary=summary)
     return {"ok": True, "counts": counts, "summary": summary}
-# BUILD_END: bld-20261229T1525Z-9e4a1c3b | src/cloner.py | format Instance(host) in clone history and show auth detail
+# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | src/cloner.py | clear trusted_kid on 401 revoked token during clone

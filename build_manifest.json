@@ -1,15 +1,17 @@
 {
-  "build_id": "bld-20261230T1005Z-7e3a6c4b",
-  "version": "0.3.7",
+  "build_id": "bld-20261230T1025Z-c3d4e5f6",
+  "version": "0.3.8",
+  "branch": "local",
+  "commit_message": "bld-20261230T1025Z-c3d4e5f6: download logs/telemetry, revoke trust on 401, preserve offline instance_name (v0.3.8)",
   "files": [
     "src/config.py",
     "src/cloner.py",
     "src/runner.py",
     "src/web_ui.py",
     "tests/test_superadmin.py",
+    "src/storage.py",
+    "src/poller.py",
     "build_manifest.json"
   ],
-  "branch": "local",
-  "commit_message": "bld-20261230T1005Z-7e3a6c4b: header host badge and handoff error without duplicate tab (v0.3.7)",
   "post_deploy": ""
 }

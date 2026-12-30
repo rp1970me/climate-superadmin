@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/poller.py
+# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -102,6 +102,47 @@ def http_json_request(
         return int(exc.code), parsed, raw, f"HTTP {exc.code}"
     except Exception as exc:
         return 0, None, "", str(exc)
+
+
+_REVOKED_TRUST_ERRORS = {"unknown_kid", "controller_expired", "bad_signature"}
+
+
+def http_raw_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> tuple[int, dict[str, str], str, str]:
+    req_headers: dict[str, str] = {"Accept": "*/*"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, headers=req_headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            resp_hdrs = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+            return int(resp.status), resp_hdrs, raw, ""
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        resp_hdrs = {str(k).lower(): str(v) for k, v in (exc.headers.items() if exc.headers else [])}
+        return int(exc.code), resp_hdrs, raw, f"HTTP {exc.code}"
+    except Exception as exc:
+        return 0, {}, "", str(exc)
+
+
+def handle_controller_auth_error(
+    store: SuperadminStore | None,
+    inst: dict[str, Any] | None,
+    status: int,
+    err_code: str,
+) -> bool:
+    if status == 401 and str(err_code or "").strip() in _REVOKED_TRUST_ERRORS:
+        iid = str((inst or {}).get("instance_id") or "").strip()
+        if store is not None and iid:
+            store.clear_instance_trust(iid)
+        return True
+    return False
 
 
 def _worst_state(a: str, b: str) -> str:
@@ -679,11 +720,79 @@ def request_instance_handoff(
     )
     if status != 200 or not isinstance(data, dict) or not data.get("ok") or not data.get("ticket"):
         detail = (data.get("error") if isinstance(data, dict) else "") or err or f"HTTP {status}"
+        if handle_controller_auth_error(store, inst, status, str(detail)):
+            return {"ok": False, "revoked": True, "error": f"Ошибка handoff: {detail} (ключ отозван на инстансе — привяжите заново)"}
         return {"ok": False, "error": f"Ошибка handoff: {detail}"}
     return {
         "ok": True,
         "redirect_url": f"{browser_base}/auth/handoff?ticket={urllib.parse.quote(str(data['ticket']))}",
     }
+
+
+def _extract_filename_from_cd(cd: str, fallback: str) -> str:
+    m = re.search(r'filename="?([^";]+)"?', str(cd or ""), flags=re.IGNORECASE)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    return fallback
+
+
+def _download_instance_file(
+    store: SuperadminStore,
+    inst: dict[str, Any],
+    *,
+    api_path: str,
+    default_ext: str,
+    default_ct: str,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    iid = str(inst.get("instance_id") or "").strip()
+    base_url = str(inst.get("internal_url") or "").rstrip("/")
+    hdrs = build_controller_auth_headers(store, inst)
+    if not hdrs:
+        return {"ok": False, "status": 401, "error": "Инстанс не привязан доверенным ключом."}
+    status, resp_hdrs, raw, err = http_raw_request(f"{base_url}{api_path}", headers=hdrs, timeout=timeout)
+    if status != 200:
+        err_code = ""
+        try:
+            parsed = json.loads(raw) if raw.strip() else None
+            if isinstance(parsed, dict):
+                err_code = str(parsed.get("error") or "")
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+        detail = err_code or err or f"HTTP {status}"
+        if handle_controller_auth_error(store, inst, status, err_code):
+            return {
+                "ok": False,
+                "status": 401,
+                "revoked": True,
+                "error": f"Ключ контроллера отозван на инстансе ({detail}) — привяжите заново.",
+            }
+        return {"ok": False, "status": status or 502, "error": f"Не удалось скачать файл: {detail}"}
+    fallback_fn = f"{iid or 'instance'}.{default_ext}"
+    cd = resp_hdrs.get("content-disposition") or ""
+    fn = _extract_filename_from_cd(cd, fallback_fn)
+    ct = resp_hdrs.get("content-type") or default_ct
+    return {"ok": True, "filename": fn, "content_type": ct, "body": raw}
+
+
+def download_instance_logs(store: SuperadminStore, inst: dict[str, Any], *, timeout: float = HTTP_TIMEOUT_SEC) -> dict[str, Any]:
+    return _download_instance_file(
+        store, inst,
+        api_path="/api/v1/logs?download=1",
+        default_ext="jsonl",
+        default_ct="application/x-ndjson; charset=utf-8",
+        timeout=timeout,
+    )
+
+
+def download_instance_telemetry(store: SuperadminStore, inst: dict[str, Any], *, timeout: float = HTTP_TIMEOUT_SEC) -> dict[str, Any]:
+    return _download_instance_file(
+        store, inst,
+        api_path="/api/v1/report?download=1&hours=24",
+        default_ext="md",
+        default_ct="text/markdown; charset=utf-8",
+        timeout=timeout,
+    )
 
 
 def poll_instance(
@@ -728,21 +837,32 @@ def poll_instance(
         health_state = _worst_state(health_state, "error")
         reasons.append("Последний цикл cron завершился с ошибкой")
 
+    inst_eff = dict(inst)
+    if not inst_eff.get("instance_uuid") and data.get("instance_uuid"):
+        inst_eff["instance_uuid"] = str(data.get("instance_uuid") or "")
+    auth_hdrs = build_controller_auth_headers(store, inst_eff)
+
     explicit_hs = str(data.get("health_state") or "").strip().lower()
     if explicit_hs in ("healthy", "warn", "error"):
         health_state = _worst_state(health_state, explicit_hs)
         if explicit_hs in ("warn", "error") and data.get("health_reason"):
             reasons.append(str(data.get("health_reason")))
+        if auth_hdrs:
+            l_status, l_data, _l_raw, _l_err = http_json_request(
+                f"{base_url}/api/v1/logs?tail=1",
+                headers=auth_hdrs,
+                timeout=timeout,
+            )
+            l_err_code = str(l_data.get("error") or "") if isinstance(l_data, dict) else ""
+            handle_controller_auth_error(store, inst, l_status, l_err_code)
     else:
-        inst_eff = dict(inst)
-        if not inst_eff.get("instance_uuid") and data.get("instance_uuid"):
-            inst_eff["instance_uuid"] = str(data.get("instance_uuid") or "")
-        auth_hdrs = build_controller_auth_headers(store, inst_eff)
         l_status, l_data, _l_raw, _l_err = http_json_request(
             f"{base_url}/api/v1/logs?tail=200",
             headers=auth_hdrs,
             timeout=timeout,
         )
+        l_err_code = str(l_data.get("error") or "") if isinstance(l_data, dict) else ""
+        handle_controller_auth_error(store, inst, l_status, l_err_code)
         if l_status == 200 and isinstance(l_data, dict) and isinstance(l_data.get("entries"), list):
             log_st, log_reason = _compute_log_health_from_entries(l_data["entries"])
             health_state = _worst_state(health_state, log_st)
@@ -785,4 +905,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/poller.py | extract listen_ports from /health
+# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | src/poller.py | download_instance_logs/telemetry and revoke trusted_kid on 401

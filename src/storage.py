@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1250Z-5a1d9c3e | src/storage.py
+# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | src/storage.py
 import ipaddress
 import json
 import sqlite3
@@ -311,6 +311,18 @@ class SuperadminStore:
             )
         return self.get_instance(iid) or {}
 
+    def clear_instance_trust(self, instance_id: str) -> bool:
+        iid = str(instance_id or "").strip()
+        if not iid:
+            return False
+        now = _utc_iso()
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE instances SET trusted_kid='', paired_at='', updated_at=? WHERE instance_id=? AND (trusted_kid != '' OR paired_at != '')",
+                (now, iid),
+            )
+            return cur.rowcount > 0
+
     def delete_instance(self, instance_id: str) -> bool:
         iid = str(instance_id or "").strip()
         if not iid:
@@ -327,6 +339,20 @@ class SuperadminStore:
         uptime_raw = snap.get("uptime_sec")
         uptime_val = int(uptime_raw) if uptime_raw is not None else None
         with self._lock, self._conn:
+            prev = self._conn.execute(
+                """
+                SELECT version, instance_name, ha_location_name, service_type, appliance_type,
+                       instance_uuid, host_id, runtime_mode, listen_ports
+                FROM poll_snapshots WHERE instance_id=?
+                """,
+                (iid,),
+            ).fetchone()
+            def _keep(key: str) -> str:
+                val = str(snap.get(key) or "").strip()
+                if val:
+                    return val
+                return str(prev[key] or "") if prev else ""
+
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO poll_snapshots(
@@ -342,11 +368,11 @@ class SuperadminStore:
                     1 if snap.get("online") else 0,
                     int(snap.get("http_status") or 0),
                     str(snap.get("error_text") or ""),
-                    str(snap.get("version") or ""),
-                    str(snap.get("instance_name") or ""),
-                    str(snap.get("ha_location_name") or ""),
-                    str(snap.get("service_type") or ""),
-                    str(snap.get("appliance_type") or ""),
+                    _keep("version"),
+                    _keep("instance_name"),
+                    _keep("ha_location_name"),
+                    _keep("service_type"),
+                    _keep("appliance_type"),
                     uptime_val,
                     None if snap.get("sandbox") is None else (1 if snap.get("sandbox") else 0),
                     None if snap.get("db_ok") is None else (1 if snap.get("db_ok") else 0),
@@ -358,10 +384,10 @@ class SuperadminStore:
                     str(snap.get("health_reason") or ""),
                     json.dumps(snap.get("raw") or {}, ensure_ascii=False),
                     str(snap.get("polled_at") or _utc_iso()),
-                    str(snap.get("instance_uuid") or ""),
-                    str(snap.get("host_id") or ""),
-                    str(snap.get("runtime_mode") or ""),
-                    str(snap.get("listen_ports") or ""),
+                    _keep("instance_uuid"),
+                    _keep("host_id"),
+                    _keep("runtime_mode"),
+                    _keep("listen_ports"),
                 ),
             )
 
@@ -659,4 +685,4 @@ class SuperadminStore:
             else:
                 self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
             return cur.rowcount > 0
-# BUILD_END: bld-20261229T1250Z-5a1d9c3e | src/storage.py | store listen_ports in poll_snapshots
+# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | src/storage.py | clear_instance_trust and preserve snapshot metadata on offline

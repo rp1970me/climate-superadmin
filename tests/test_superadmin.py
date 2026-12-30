@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1000Z-3c7e1a9d | tests/test_superadmin.py
+# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1021,6 +1021,88 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertEqual(r_ho["statusCode"], 404)
         self.assertNotIn("Location", r_ho.get("headers") or {})
 
+
+    def test_v038_revoke_clears_trust_preserve_offline_name_and_downloads(self) -> None:
+        import urllib.parse
+        import poller
+        import runner
+
+        self.store.upsert_instance(
+            instance_id="pr-1",
+            display_name="pr-1",
+            service_type="ventilation",
+            internal_url="http://prana-1:8099",
+            instance_uuid="uuid-pr-1",
+            trusted_kid="sa-old",
+            paired_at="2026-12-30T00:00:00Z",
+        )
+        self.store.save_poll_snapshot({
+            "instance_id": "pr-1",
+            "online": True,
+            "http_status": 200,
+            "instance_name": "Гостиная Prana",
+            "service_type": "ventilation",
+            "appliance_type": "recuperator",
+            "version": "2.0.35",
+            "health_state": "healthy",
+        })
+        self.store.save_poll_snapshot({
+            "instance_id": "pr-1",
+            "online": False,
+            "http_status": 0,
+            "error_text": "timeout",
+            "health_state": "offline",
+        })
+        row = next(i for i in self.store.list_instances_with_snapshots() if i["instance_id"] == "pr-1")
+        self.assertEqual(row["effective_name"], "Гостиная Prana")
+        self.assertEqual(row["version"], "2.0.35")
+
+        r_save = runner.dispatch_http_request(
+            self.store, "POST", "/action",
+            body_text=urllib.parse.urlencode({
+                "action": "save_instance",
+                "instance_id": "pr-1",
+                "service_type": "ventilation",
+                "internal_url": "http://prana-1:8099",
+                "display_name_mode": "1",
+                "browser_url_mode": "1",
+            }),
+        )
+        self.assertEqual(r_save["statusCode"], 303)
+        self.assertEqual(self.store.get_instance("pr-1")["display_name"], "Гостиная Prana")
+
+        r_ui = runner.dispatch_http_request(self.store, "GET", "/")
+        self.assertIn("downloadInstFile('logs'", r_ui["body"])
+        self.assertIn("downloadInstFile('telemetry'", r_ui["body"])
+
+        def _fake_raw(url, *, method="GET", headers=None, timeout=8.0):
+            if "/api/v1/logs" in url:
+                return 200, {"content-type": "application/x-ndjson", "content-disposition": 'attachment; filename="prana.jsonl"'}, '{"event":"ok"}\n', ""
+            if "/api/v1/report" in url:
+                return 200, {"content-type": "text/markdown", "content-disposition": 'attachment; filename="prana_rep.md"'}, "# Report\n", ""
+            return 404, {}, "", "not found"
+
+        with mock.patch.object(poller, "http_raw_request", side_effect=_fake_raw):
+            r_dl_l = runner.dispatch_http_request(self.store, "GET", "/download/logs", query_params={"instance_id": "pr-1"})
+            self.assertEqual(r_dl_l["statusCode"], 200)
+            self.assertIn("prana.jsonl", r_dl_l["headers"]["Content-Disposition"])
+            self.assertIn('{"event":"ok"}', r_dl_l["body"])
+
+            r_dl_t = runner.dispatch_http_request(self.store, "GET", "/download/telemetry", query_params={"instance_id": "pr-1"})
+            self.assertEqual(r_dl_t["statusCode"], 200)
+            self.assertIn("prana_rep.md", r_dl_t["headers"]["Content-Disposition"])
+            self.assertIn("# Report", r_dl_t["body"])
+
+        def _fake_revoked(url, *, method="GET", body_text=None, headers=None, timeout=8.0):
+            return 401, {"ok": False, "error": "unknown_kid"}, '{"ok":false,"error":"unknown_kid"}', "HTTP 401"
+
+        with mock.patch.object(poller, "http_json_request", side_effect=_fake_revoked):
+            r_ho = runner.dispatch_http_request(self.store, "GET", "/api/v1/handoff", query_params={"instance_id": "pr-1"})
+            self.assertEqual(r_ho["statusCode"], 401)
+            self.assertTrue(json.loads(r_ho["body"]).get("revoked"))
+            self.assertEqual(self.store.get_instance("pr-1")["trusted_kid"], "")
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261230T1000Z-3c7e1a9d | tests/test_superadmin.py | add v0.3.6 UI, auth filter, and clone history tests
+# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | tests/test_superadmin.py | add v0.3.8 trust revocation, offline name, and downloads tests

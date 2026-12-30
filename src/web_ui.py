@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1000Z-3c7e1a9d | src/web_ui.py
+# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -23,6 +23,19 @@ _ICON_EDIT = (
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
     'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     '<path d="M11.5 2.5l2 2L5.5 12.5H3.5v-2z"/></svg>'
+)
+_ICON_LOGS = (
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>'
+    '<polyline points="14 2 14 8 20 8"></polyline>'
+    '<line x1="8" y1="13" x2="16" y2="13"></line>'
+    '<line x1="8" y1="17" x2="13" y2="17"></line></svg>'
+)
+_ICON_TELEMETRY = (
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>'
 )
 _ICON_DELETE = (
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
@@ -277,6 +290,14 @@ def render_dashboard_page(
             edit_payload = json.dumps(_inst_to_modal_dict(inst), ensure_ascii=False)
             del_confirm = json.dumps(f"Удалить инстанс {eff_name} ({iid}) из суперадминки?", ensure_ascii=False)
 
+            dl_btns = ""
+            if trusted_kid:
+                iid_js = html.escape(json.dumps(iid, ensure_ascii=False), quote=True)
+                dl_btns = (
+                    f'<button type="button" class="btn sm icon-btn" onclick="downloadInstFile(\'logs\', {iid_js})" title="Скачать логи (.jsonl)" aria-label="Скачать логи">{_ICON_LOGS}</button>'
+                    f'<button type="button" class="btn sm icon-btn" onclick="downloadInstFile(\'telemetry\', {iid_js})" title="Скачать телеметрию (.md)" aria-label="Скачать телеметрию">{_ICON_TELEMETRY}</button>'
+                )
+
             actions_cell = (
                 f'<div class="row-actions">'
                 f'<form method="post" action="/action" style="margin:0;">'
@@ -284,6 +305,7 @@ def render_dashboard_page(
                 f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
                 f'<button type="submit" class="btn sm icon-btn" title="Опросить" aria-label="Опросить">{_ICON_POLL}</button>'
                 f"</form>"
+                f"{dl_btns}"
                 f'<button type="button" class="btn sm icon-btn" onclick="openInstModal(this)" data-inst="{html.escape(edit_payload, quote=True)}" title="Редактировать" aria-label="Редактировать">{_ICON_EDIT}</button>'
                 f'<form method="post" action="/action" style="margin:0;" onsubmit="return confirm({html.escape(del_confirm, quote=True)});">'
                 f'<input type="hidden" name="action" value="delete_instance">'
@@ -940,11 +962,52 @@ def render_dashboard_page(
           window.open(data.redirect_url, '_blank', 'noopener');
         }} else {{
           showInlineFlash((data && data.error) || ('Ошибка handoff (HTTP ' + resp.status + ')'));
+          if (data && data.revoked) {{
+            setTimeout(function() {{ window.location.reload(); }}, 1200);
+          }}
         }}
       }} catch (err) {{
         showInlineFlash('Ошибка перехода в инстанс: ' + (err && err.message ? err.message : err));
       }}
       return false;
+    }}
+
+    async function downloadInstFile(kind, iid) {{
+      var url = (kind === 'telemetry' ? '/download/telemetry?instance_id=' : '/download/logs?instance_id=') + encodeURIComponent(iid);
+      try {{
+        var resp = await fetch(url);
+        if (!resp.ok) {{
+          var msg = 'Ошибка скачивания (HTTP ' + resp.status + ')';
+          var revoked = false;
+          try {{
+            var j = await resp.json();
+            if (j && j.error) msg = j.error;
+            if (j && j.revoked) revoked = true;
+          }} catch (e) {{}}
+          showInlineFlash(msg);
+          if (revoked) {{
+            setTimeout(function() {{ window.location.reload(); }}, 1200);
+          }}
+          return;
+        }}
+        var blob = await resp.blob();
+        var disp = resp.headers.get('Content-Disposition') || '';
+        var fn = (kind === 'telemetry' ? iid + '_telemetry.md' : iid + '_logs.jsonl');
+        var m = /filename="?([^";]+)"?/i.exec(disp);
+        if (m && m[1]) fn = m[1].trim();
+        var a = document.createElement('a');
+        var objUrl = URL.createObjectURL(blob);
+        a.href = objUrl;
+        a.download = fn;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function() {{
+          URL.revokeObjectURL(objUrl);
+          if (a.parentNode) a.parentNode.removeChild(a);
+        }}, 1000);
+      }} catch (e) {{
+        showInlineFlash('Ошибка сети при скачивании файла.');
+      }}
     }}
     function applyInstFilters() {{
       var hEl = document.getElementById('fFilterHaId');
@@ -1597,4 +1660,4 @@ def render_dashboard_page(
 </body>
 </html>
 """
-# BUILD_END: bld-20261230T1000Z-3c7e1a9d | src/web_ui.py | header host badge and non-redirecting handoff error handling
+# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | src/web_ui.py | logs/telemetry download buttons and revoked key reload

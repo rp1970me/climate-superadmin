@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1000Z-3c7e1a9d | src/runner.py
+# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | src/runner.py
 import json
 import signal
 import threading
@@ -9,7 +9,7 @@ from typing import Any
 
 from cloner import apply_clone, preview_clone
 from config import APP_VERSION, DEFAULT_POLL_INTERVAL_SEC, SUPERADMIN_DB_PATH, SUPERADMIN_HOST, SUPERADMIN_PORT
-from poller import discover_host_instances, netscan_ha_hosts, normalize_instance_url, pair_instance_controller, poll_all_instances, poll_instance, probe_instance, probe_instance_auto, request_instance_handoff, suggest_instance_id, validate_host_port
+from poller import discover_host_instances, netscan_ha_hosts, normalize_instance_url, pair_instance_controller, poll_all_instances, poll_instance, probe_instance, probe_instance_auto, download_instance_logs, download_instance_telemetry, request_instance_handoff, suggest_instance_id, validate_host_port
 from storage import SuperadminStore
 from web_ui import render_dashboard_page
 
@@ -189,6 +189,25 @@ def dispatch_http_request(
         res = apply_clone(store, src, tgt)
         return _json_response(res, status_code=200 if res.get("ok") else 400)
 
+    if clean_path in ("/download/logs", "/download/telemetry") and m == "GET":
+        iid = str(q.get("instance_id") or "").strip()
+        inst = store.get_instance(iid)
+        if not inst:
+            return _json_response({"ok": False, "error": f"Инстанс '{iid}' не найден."}, status_code=404)
+        res = download_instance_logs(store, inst) if clean_path == "/download/logs" else download_instance_telemetry(store, inst)
+        if not res.get("ok"):
+            sc = int(res.get("status") or 502)
+            return _json_response({"ok": False, "error": str(res.get("error") or "Ошибка скачивания"), "revoked": bool(res.get("revoked"))}, status_code=sc)
+        return {
+            "statusCode": 200,
+            "headers": {
+                "Content-Type": str(res.get("content_type") or "text/plain; charset=utf-8"),
+                "Content-Disposition": f'attachment; filename="{res.get("filename")}"',
+                "Cache-Control": "no-store",
+            },
+            "body": str(res.get("body") or ""),
+        }
+
     if clean_path == "/api/v1/handoff" and m == "GET":
         iid = str(q.get("instance_id") or "").strip()
         inst = store.get_instance(iid)
@@ -196,7 +215,8 @@ def dispatch_http_request(
             return _json_response({"ok": False, "error": f"Инстанс '{iid}' не найден."}, status_code=404)
         res = request_instance_handoff(store, inst)
         if not res.get("ok"):
-            return _json_response({"ok": False, "error": str(res.get("error") or "Ошибка handoff")}, status_code=403)
+            sc = 401 if res.get("revoked") else 403
+            return _json_response({"ok": False, "error": str(res.get("error") or "Ошибка handoff"), "revoked": bool(res.get("revoked"))}, status_code=sc)
         return _json_response({"ok": True, "redirect_url": str(res["redirect_url"])})
 
     if clean_path == "/handoff" and m == "GET":
@@ -346,6 +366,10 @@ def dispatch_http_request(
                             iid = suggest_instance_id(int_url, display_name=dname, service_type=stype, existing_ids=existing_ids)
                 if not stype:
                     stype = "ac"
+                if not dname and iid and form.get("display_name_mode") == "1":
+                    existing_snap = next((i for i in store.list_instances_with_snapshots() if i.get("instance_id") == iid), None)
+                    if existing_snap:
+                        dname = str(existing_snap.get("snap_instance_name") or "").strip()
 
                 enabled_val = True if "enabled" not in form and not str(form.get("instance_id") or "").strip() else str(form.get("enabled") or "") in ("1", "true", "on")
                 saved = store.upsert_instance(
@@ -689,4 +713,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261230T1000Z-3c7e1a9d | src/runner.py | pass Host header to UI and add /api/v1/handoff + plain error
+# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | src/runner.py | add /download/logs & /download/telemetry routes and preserve snap_instance_name on save
