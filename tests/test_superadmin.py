@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | tests/test_superadmin.py
+# FILE_BUILD: bld-20261230T1135Z-9c3e5a1d | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1103,6 +1103,31 @@ class ClimateSuperadminTests(unittest.TestCase):
             self.assertEqual(self.store.get_instance("pr-1")["trusted_kid"], "")
 
 
+
+    def test_v039_delete_ha_host_cleans_poll_snapshots(self) -> None:
+        self.store.upsert_ha_host(ha_id="ha-clean", name="Clean Host", internal_host="http://ha-clean.local")
+        self.store.upsert_instance(
+            instance_id="inst-clean-1",
+            display_name="Clean Inst",
+            service_type="ac",
+            internal_url="http://ha-clean.local:8098",
+            ha_id="ha-clean",
+        )
+        self.store.save_poll_snapshot({
+            "instance_id": "inst-clean-1",
+            "online": True,
+            "http_status": 200,
+            "instance_name": "Old Stale Name",
+            "health_state": "healthy",
+        })
+        self.assertTrue(self.store.delete_ha_host("ha-clean", delete_instances=True))
+        leftover = self.store._conn.execute(
+            "SELECT COUNT(*) FROM poll_snapshots WHERE instance_id = ?",
+            ("inst-clean-1",),
+        ).fetchone()[0]
+        self.assertEqual(leftover, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | tests/test_superadmin.py | add v0.3.8 trust revocation, offline name, and downloads tests
+# BUILD_END: bld-20261230T1135Z-9c3e5a1d | tests/test_superadmin.py | add v0.3.9 orphan poll_snapshots cleanup test

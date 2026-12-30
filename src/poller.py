@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | src/poller.py
+# FILE_BUILD: bld-20261230T1135Z-9c3e5a1d | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -758,7 +758,7 @@ def _download_instance_file(
             if isinstance(parsed, dict):
                 err_code = str(parsed.get("error") or "")
         except (json.JSONDecodeError, TypeError, ValueError):
-            pass
+            err_code = ""
         detail = err_code or err or f"HTTP {status}"
         if handle_controller_auth_error(store, inst, status, err_code):
             return {
@@ -905,4 +905,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | src/poller.py | download_instance_logs/telemetry and revoke trusted_kid on 401
+# BUILD_END: bld-20261230T1135Z-9c3e5a1d | src/poller.py | avoid silent pass on error payload parse

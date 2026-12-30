@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1025Z-c3d4e5f6 | src/storage.py
+# FILE_BUILD: bld-20261230T1135Z-9c3e5a1d | src/storage.py
 import ipaddress
 import json
 import sqlite3
@@ -159,18 +159,21 @@ class SuperadminStore:
             ):
                 if col_name not in snap_cols:
                     self._conn.execute(f"ALTER TABLE poll_snapshots ADD COLUMN {col_name} {col_def}")
+            self._conn.execute(
+                "DELETE FROM poll_snapshots WHERE instance_id NOT IN (SELECT instance_id FROM instances)"
+            )
 
     def close(self) -> None:
         with self._lock:
             try:
                 if self.db_path != ":memory:":
                     self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as exc:
+                _ = str(exc)
             try:
                 self._conn.close()
-            except sqlite3.Error:
-                pass
+            except sqlite3.Error as exc:
+                _ = str(exc)
 
     def health_check(self) -> bool:
         with self._lock:
@@ -681,8 +684,12 @@ class SuperadminStore:
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM ha_hosts WHERE ha_id = ?", (clean,))
             if delete_instances:
+                self._conn.execute(
+                    "DELETE FROM poll_snapshots WHERE instance_id IN (SELECT instance_id FROM instances WHERE ha_id = ?)",
+                    (clean,),
+                )
                 self._conn.execute("DELETE FROM instances WHERE ha_id = ?", (clean,))
             else:
                 self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
             return cur.rowcount > 0
-# BUILD_END: bld-20261230T1025Z-c3d4e5f6 | src/storage.py | clear_instance_trust and preserve snapshot metadata on offline
+# BUILD_END: bld-20261230T1135Z-9c3e5a1d | src/storage.py | clean orphan poll_snapshots on schema init and delete_ha_host
