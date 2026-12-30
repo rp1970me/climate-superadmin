@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1300Z-e2e3d4e5 | tests/ui_e2e.py
+# FILE_BUILD: bld-20261230T1325Z-e2e3e4f5 | tests/ui_e2e.py
 """Headless browser UI E2E smoke tests for Climate Superadmin."""
 
 from __future__ import annotations
@@ -59,66 +59,97 @@ def run_e2e() -> None:
                 page_errors: list[str] = []
                 console_errors: list[str] = []
                 bad_responses: list[str] = []
+                recent_requests: list[str] = []
+                allow_http_console_err = False
+
+                def _on_console(msg: Any) -> None:
+                    if msg.type != "error":
+                        return
+                    txt = msg.text
+                    if allow_http_console_err and "Failed to load resource: the server responded with a status of" in txt:
+                        return
+                    console_errors.append(txt)
 
                 page.on("pageerror", lambda err: page_errors.append(str(err)))
-                page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                page.on("console", _on_console)
 
                 def _on_response(resp: Any) -> None:
                     u = resp.url
+                    recent_requests.append(f"{resp.request.method} {resp.status} {u}")
+                    if len(recent_requests) > 15:
+                        recent_requests.pop(0)
                     if "/api/v1/handoff" in u or "/download/logs" in u:
                         return
                     if resp.status >= 400 and not u.endswith("/favicon.ico"):
                         bad_responses.append(f"{resp.status} {u}")
 
                 page.on("response", _on_response)
-                page.goto(f"{base_url}/?tab=main", wait_until="networkidle")
-                page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
+                try:
+                    page.goto(f"{base_url}/?tab=main", wait_until="networkidle")
+                    page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
 
-                with page.expect_navigation(wait_until="networkidle"):
-                    page.select_option("#fFilterAuth", "paired")
-                page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
-                with page.expect_navigation(wait_until="networkidle"):
-                    page.select_option("#fFilterAuth", "")
-                page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
+                    with page.expect_navigation(wait_until="networkidle"):
+                        page.select_option("#fFilterAuth", "paired")
+                    page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
+                    with page.expect_navigation(wait_until="networkidle"):
+                        page.select_option("#fFilterAuth", "")
+                    page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
 
-                page.locator("button:has-text('+ Добавить инстанс')").click()
-                page.locator("#instModal.open").wait_for(state="visible", timeout=3000)
-                page.locator("#fAutoPort").uncheck()
-                assert not page.locator("#fPort").is_disabled()
-                page.locator("#fUseBrowserUrl").check()
-                assert page.locator("#wrapBrowserUrl.open").is_visible()
-                page.locator("#fUseDisplayName").check()
-                assert page.locator("#wrapDisplayName.open").is_visible()
-                page.locator("#instModal button:has-text('Отмена')").click()
-                assert page.locator("#instModal.open").count() == 0
+                    page.locator("button:has-text('+ Добавить инстанс')").click()
+                    page.locator("#instModal.open").wait_for(state="visible", timeout=3000)
+                    page.locator("#fAutoPort").uncheck()
+                    assert not page.locator("#fPort").is_disabled()
+                    page.locator("#fUseBrowserUrl").check()
+                    assert page.locator("#wrapBrowserUrl.open").is_visible()
+                    page.locator("#fUseDisplayName").check()
+                    assert page.locator("#wrapDisplayName.open").is_visible()
+                    page.locator("#instModal button:has-text('Отмена')").click()
+                    assert page.locator("#instModal.open").count() == 0
 
-                page.locator("button[aria-label='Авторизован']").first.click()
-                page.locator("#pairModal.open").wait_for(state="visible", timeout=3000)
-                page.locator("#pairModal button:has-text('Отмена')").click()
-                assert page.locator("#pairModal.open").count() == 0
+                    page.locator("button[aria-label='Авторизован']").first.click()
+                    page.locator("#pairModal.open").wait_for(state="visible", timeout=3000)
+                    page.locator("#pairModal button:has-text('Отмена')").click()
+                    assert page.locator("#pairModal.open").count() == 0
 
-                page.locator("a[data-instance-id='prana-1']").click()
-                page.locator("#inlineFlashBanner").wait_for(state="visible", timeout=5000)
-                assert len(ctx.pages) == 1, "Handoff error must not open a new tab"
+                    allow_http_console_err = True
+                    page.locator("a[data-instance-id='prana-1']").click()
+                    page.locator("#inlineFlashBanner").wait_for(state="visible", timeout=5000)
+                    assert len(ctx.pages) == 1, "Handoff error must not open a new tab"
 
-                page.locator("button[aria-label='Скачать логи']").first.click()
-                page.locator("#inlineFlashBanner").wait_for(state="visible", timeout=5000)
+                    page.locator("button[aria-label='Скачать логи']").first.click()
+                    page.locator("#inlineFlashBanner").wait_for(state="visible", timeout=5000)
+                    allow_http_console_err = False
 
-                with page.expect_navigation(wait_until="networkidle"):
-                    page.locator("nav a[href*='tab=hosts']").click()
-                page.locator("button:has-text('+ Добавить хост')").click()
-                page.locator("#haHostModal.open").wait_for(state="visible", timeout=3000)
-                page.locator("#haHostModal button:has-text('Отмена')").click()
-                assert page.locator("#haHostModal.open").count() == 0
+                    with page.expect_navigation(wait_until="networkidle"):
+                        page.locator("nav a[href*='tab=hosts']").click()
+                    page.locator("button:has-text('+ Добавить хост')").click()
+                    page.locator("#haHostModal.open").wait_for(state="visible", timeout=3000)
+                    page.locator("#haHostModal button:has-text('Отмена')").click()
+                    assert page.locator("#haHostModal.open").count() == 0
 
-                with page.expect_navigation(wait_until="networkidle"):
-                    page.locator("nav a[href*='tab=settings']").click()
-                page.locator("#fProbePorts").wait_for(state="visible", timeout=3000)
+                    with page.expect_navigation(wait_until="networkidle"):
+                        page.locator("nav a[href*='tab=settings']").click()
+                    page.locator("#fProbePorts").wait_for(state="visible", timeout=3000)
 
-                assert not page_errors, f"Uncaught page errors: {page_errors}"
-                assert not console_errors, f"Console errors: {console_errors}"
-                assert not bad_responses, f"HTTP >= 400 responses: {bad_responses}"
-                browser.close()
+                    assert not page_errors, f"Uncaught page errors: {page_errors}"
+                    assert not console_errors, f"Console errors: {console_errors}"
+                    assert not bad_responses, f"HTTP >= 400 responses: {bad_responses}"
+                except Exception:
+                    try:
+                        loc_href = page.evaluate('() => window.location.href')
+                        body_txt = page.evaluate("() => (document.body?.innerText || '').slice(0, 400)")
+                    except Exception as diag_exc:
+                        loc_href, body_txt = f'<eval err: {diag_exc}>', ''
+                    print('=== SUPERADMIN E2E FAILURE DIAGNOSTICS ===', flush=True)
+                    print(f'page.url={page.url} window.location.href={loc_href}', flush=True)
+                    print(f'page_errors={page_errors}', flush=True)
+                    print(f'console_errors={console_errors}', flush=True)
+                    print(f'bad_responses={bad_responses}', flush=True)
+                    print(f'recent_requests={recent_requests}', flush=True)
+                    print(f'body_snippet={body_txt!r}', flush=True)
+                    raise
+                finally:
+                    browser.close()
         finally:
             server.shutdown()
             server.server_close()
@@ -128,4 +159,4 @@ def run_e2e() -> None:
 
 if __name__ == "__main__":
     run_e2e()
-# BUILD_END: bld-20261230T1300Z-e2e3d4e5 | tests/ui_e2e.py | use expect_navigation and wait_for in filter and tab transitions
+# BUILD_END: bld-20261230T1325Z-e2e3e4f5 | tests/ui_e2e.py | ignore expected 401/403 console logs on negative fetch checks and add failure diagnostics

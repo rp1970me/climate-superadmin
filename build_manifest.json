@@ -1,8 +1,6 @@
 {
-  "build_id": "bld-20261230T1300Z-e2e3d4e5",
+  "build_id": "bld-20261230T1325Z-e2e3e4f5",
   "version": "0.3.10",
-  "branch": "local",
-  "commit_message": "bld-20261230T1300Z-e2e3d4e5: fix filter navigation race in superadmin UI E2E (v0.3.10)",
   "files": [
     "src/config.py",
     "src/storage.py",
@@ -11,10 +9,12 @@
     "src/ui_assets.py",
     "src/web_ui.py",
     "tests/test_superadmin.py",
-    ".github/workflows/e2e.yml",
     "tests/ui_e2e.py",
     ".github/workflows/deploy.yml",
+    ".github/workflows/e2e.yml",
     "build_manifest.json"
   ],
+  "commit_message": "bld-20261230T1325Z-e2e3e4f5: ignore expected 401/403 console logs on negative fetch E2E checks and add failure diagnostics (v0.3.10)",
+  "branch": "local",
   "post_deploy": ""
 }
