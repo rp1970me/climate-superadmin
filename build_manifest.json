@@ -1,8 +1,8 @@
 {
-  "build_id": "bld-20261230T1200Z-4d9e2a1c",
+  "build_id": "bld-20261230T1215Z-e2e3c3d3",
   "version": "0.3.10",
   "branch": "local",
-  "commit_message": "bld-20261230T1200Z-4d9e2a1c: decompose runner.py and web_ui.py, extract ui_assets.py, clean orphan poll_snapshots (v0.3.10)",
+  "commit_message": "bld-20261230T1215Z-e2e3c3d3: add Playwright UI E2E tests and dedicated e2e.yml workflow",
   "files": [
     "src/config.py",
     "src/storage.py",
@@ -11,6 +11,8 @@
     "src/ui_assets.py",
     "src/web_ui.py",
     "tests/test_superadmin.py",
+    ".github/workflows/e2e.yml",
+    "tests/ui_e2e.py",
     "build_manifest.json"
   ],
   "post_deploy": ""
