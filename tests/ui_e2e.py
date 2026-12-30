@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1215Z-e2e3c3d3 | tests/ui_e2e.py
+# FILE_BUILD: bld-20261230T1300Z-e2e3d4e5 | tests/ui_e2e.py
 """Headless browser UI E2E smoke tests for Climate Superadmin."""
 
 from __future__ import annotations
@@ -72,13 +72,14 @@ def run_e2e() -> None:
 
                 page.on("response", _on_response)
                 page.goto(f"{base_url}/?tab=main", wait_until="networkidle")
-                assert page.locator("a[data-instance-id='prana-1']").is_visible()
+                page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
 
-                page.select_option("#fFilterAuth", "paired")
-                page.wait_for_load_state("networkidle")
-                assert page.locator("a[data-instance-id='prana-1']").is_visible()
-                page.select_option("#fFilterAuth", "")
-                page.wait_for_load_state("networkidle")
+                with page.expect_navigation(wait_until="networkidle"):
+                    page.select_option("#fFilterAuth", "paired")
+                page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
+                with page.expect_navigation(wait_until="networkidle"):
+                    page.select_option("#fFilterAuth", "")
+                page.locator("a[data-instance-id='prana-1']").wait_for(state="visible", timeout=3000)
 
                 page.locator("button:has-text('+ Добавить инстанс')").click()
                 page.locator("#instModal.open").wait_for(state="visible", timeout=3000)
@@ -103,16 +104,16 @@ def run_e2e() -> None:
                 page.locator("button[aria-label='Скачать логи']").first.click()
                 page.locator("#inlineFlashBanner").wait_for(state="visible", timeout=5000)
 
-                page.locator("nav a[href*='tab=hosts']").click()
-                page.wait_for_load_state("networkidle")
+                with page.expect_navigation(wait_until="networkidle"):
+                    page.locator("nav a[href*='tab=hosts']").click()
                 page.locator("button:has-text('+ Добавить хост')").click()
                 page.locator("#haHostModal.open").wait_for(state="visible", timeout=3000)
                 page.locator("#haHostModal button:has-text('Отмена')").click()
                 assert page.locator("#haHostModal.open").count() == 0
 
-                page.locator("nav a[href*='tab=settings']").click()
-                page.wait_for_load_state("networkidle")
-                assert page.locator("#fProbePorts").is_visible()
+                with page.expect_navigation(wait_until="networkidle"):
+                    page.locator("nav a[href*='tab=settings']").click()
+                page.locator("#fProbePorts").wait_for(state="visible", timeout=3000)
 
                 assert not page_errors, f"Uncaught page errors: {page_errors}"
                 assert not console_errors, f"Console errors: {console_errors}"
@@ -127,4 +128,4 @@ def run_e2e() -> None:
 
 if __name__ == "__main__":
     run_e2e()
-# BUILD_END: bld-20261230T1215Z-e2e3c3d3 | tests/ui_e2e.py | add Playwright UI E2E checks for tabs, modals, filters and fetch errors
+# BUILD_END: bld-20261230T1300Z-e2e3d4e5 | tests/ui_e2e.py | use expect_navigation and wait_for in filter and tab transitions

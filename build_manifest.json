@@ -1,8 +1,8 @@
 {
-  "build_id": "bld-20261230T1240Z-c3d4e5f6",
+  "build_id": "bld-20261230T1300Z-e2e3d4e5",
   "version": "0.3.10",
   "branch": "local",
-  "commit_message": "bld-20261230T1240Z-c3d4e5f6: fix ui_assets.py regex escaping, add node --check and project-scoped CI names (v0.3.10)",
+  "commit_message": "bld-20261230T1300Z-e2e3d4e5: fix filter navigation race in superadmin UI E2E (v0.3.10)",
   "files": [
     "src/config.py",
     "src/storage.py",
