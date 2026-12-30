@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1135Z-9c3e5a1d | src/poller.py
+# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -905,4 +905,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261230T1135Z-9c3e5a1d | src/poller.py | avoid silent pass on error payload parse
+# BUILD_END: bld-20261230T1200Z-4d9e2a1c | src/poller.py | avoid silent pass on error payload parse

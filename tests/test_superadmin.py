@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1135Z-9c3e5a1d | tests/test_superadmin.py
+# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1104,30 +1104,30 @@ class ClimateSuperadminTests(unittest.TestCase):
 
 
 
-    def test_v039_delete_ha_host_cleans_poll_snapshots(self) -> None:
-        self.store.upsert_ha_host(ha_id="ha-clean", name="Clean Host", internal_host="http://ha-clean.local")
+    def test_v0310_decomposed_ui_assets_and_clean_host_delete(self) -> None:
+        import ui_assets
+        self.store.upsert_ha_host(ha_id="ha-clean", name="Clean Host", internal_host="http://ha-clean")
         self.store.upsert_instance(
-            instance_id="inst-clean-1",
+            instance_id="inst-clean",
             display_name="Clean Inst",
             service_type="ac",
-            internal_url="http://ha-clean.local:8098",
+            internal_url="http://ha-clean:8098",
             ha_id="ha-clean",
         )
-        self.store.save_poll_snapshot({
-            "instance_id": "inst-clean-1",
-            "online": True,
-            "http_status": 200,
-            "instance_name": "Old Stale Name",
-            "health_state": "healthy",
-        })
+        self.store.save_poll_snapshot({"instance_id": "inst-clean", "online": True, "instance_name": "Clean Inst", "health_state": "healthy"})
         self.assertTrue(self.store.delete_ha_host("ha-clean", delete_instances=True))
-        leftover = self.store._conn.execute(
-            "SELECT COUNT(*) FROM poll_snapshots WHERE instance_id = ?",
-            ("inst-clean-1",),
-        ).fetchone()[0]
-        self.assertEqual(leftover, 0)
+        orphan_cnt = self.store._conn.execute("SELECT COUNT(*) FROM poll_snapshots WHERE instance_id='inst-clean'").fetchone()[0]
+        self.assertEqual(orphan_cnt, 0)
 
+        js_txt = ui_assets.render_dashboard_script("null", '""')
+        self.assertIn("openInstanceHandoff", js_txt)
+        self.assertIn("downloadInstFile", js_txt)
+        self.assertNotIn("{{", js_txt)
+
+        r_unk = runner.dispatch_http_request(self.store, "POST", "/action", body_text="action=unknown_xyz")
+        self.assertEqual(r_unk["statusCode"], 303)
+        self.assertIn("lvl=warn", r_unk["headers"]["Location"])
 
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261230T1135Z-9c3e5a1d | tests/test_superadmin.py | add v0.3.9 orphan poll_snapshots cleanup test
+# BUILD_END: bld-20261230T1200Z-4d9e2a1c | tests/test_superadmin.py | add v0.3.10 decomposition and orphan snapshot cleanup tests

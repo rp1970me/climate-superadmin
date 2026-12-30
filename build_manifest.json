@@ -1,12 +1,15 @@
 {
-  "build_id": "bld-20261230T1135Z-9c3e5a1d",
-  "version": "0.3.9",
+  "build_id": "bld-20261230T1200Z-4d9e2a1c",
+  "version": "0.3.10",
   "branch": "local",
-  "commit_message": "bld-20261230T1135Z-9c3e5a1d: clean orphan poll_snapshots on delete_ha_host and remove silent pass (v0.3.9)",
+  "commit_message": "bld-20261230T1200Z-4d9e2a1c: decompose runner.py and web_ui.py, extract ui_assets.py, clean orphan poll_snapshots (v0.3.10)",
   "files": [
     "src/config.py",
     "src/storage.py",
     "src/poller.py",
+    "src/runner.py",
+    "src/ui_assets.py",
+    "src/web_ui.py",
     "tests/test_superadmin.py",
     "build_manifest.json"
   ],

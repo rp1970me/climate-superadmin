@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1135Z-9c3e5a1d | src/storage.py
+# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | src/storage.py
 import ipaddress
 import json
 import sqlite3
@@ -159,9 +159,7 @@ class SuperadminStore:
             ):
                 if col_name not in snap_cols:
                     self._conn.execute(f"ALTER TABLE poll_snapshots ADD COLUMN {col_name} {col_def}")
-            self._conn.execute(
-                "DELETE FROM poll_snapshots WHERE instance_id NOT IN (SELECT instance_id FROM instances)"
-            )
+            self._conn.execute("DELETE FROM poll_snapshots WHERE instance_id NOT IN (SELECT instance_id FROM instances)")
 
     def close(self) -> None:
         with self._lock:
@@ -692,4 +690,4 @@ class SuperadminStore:
             else:
                 self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
             return cur.rowcount > 0
-# BUILD_END: bld-20261230T1135Z-9c3e5a1d | src/storage.py | clean orphan poll_snapshots on schema init and delete_ha_host
+# BUILD_END: bld-20261230T1200Z-4d9e2a1c | src/storage.py | clean orphan poll_snapshots on host delete and schema init
