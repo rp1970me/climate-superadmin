@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1525Z-9e4a1c3b | src/runner.py
+# FILE_BUILD: bld-20261230T1000Z-3c7e1a9d | src/runner.py
 import json
 import signal
 import threading
@@ -43,12 +43,23 @@ def _parse_form(body_text: str) -> dict[str, str]:
     return {k: (v[0] if v else "") for k, v in parsed.items()}
 
 
+def _extract_host_badge(headers: dict[str, str] | None) -> str:
+    if not headers:
+        return ""
+    lower = {str(k).lower(): str(v).strip() for k, v in headers.items() if k}
+    raw = lower.get("x-forwarded-host") or lower.get("host") or ""
+    if "," in raw:
+        raw = raw.split(",", 1)[0].strip()
+    return raw[:120]
+
+
 def dispatch_http_request(
     store: SuperadminStore,
     method: str,
     path: str,
     query_params: dict[str, str] | None = None,
     body_text: str = "",
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     m = str(method or "GET").upper()
     clean_path = "/" + str(path or "/").strip().lstrip("/")
@@ -178,14 +189,24 @@ def dispatch_http_request(
         res = apply_clone(store, src, tgt)
         return _json_response(res, status_code=200 if res.get("ok") else 400)
 
+    if clean_path == "/api/v1/handoff" and m == "GET":
+        iid = str(q.get("instance_id") or "").strip()
+        inst = store.get_instance(iid)
+        if not inst:
+            return _json_response({"ok": False, "error": f"Инстанс '{iid}' не найден."}, status_code=404)
+        res = request_instance_handoff(store, inst)
+        if not res.get("ok"):
+            return _json_response({"ok": False, "error": str(res.get("error") or "Ошибка handoff")}, status_code=403)
+        return _json_response({"ok": True, "redirect_url": str(res["redirect_url"])})
+
     if clean_path == "/handoff" and m == "GET":
         iid = str(q.get("instance_id") or "").strip()
         inst = store.get_instance(iid)
         if not inst:
-            return _redirect("/?lvl=err&msg=" + urllib.parse.quote(f"Инстанс '{iid}' не найден."))
+            return {"statusCode": 404, "headers": {"Content-Type": "text/plain; charset=utf-8"}, "body": f"Инстанс '{iid}' не найден."}
         res = request_instance_handoff(store, inst)
         if not res.get("ok"):
-            return _redirect("/?lvl=err&msg=" + urllib.parse.quote(str(res.get("error") or "Ошибка handoff")))
+            return {"statusCode": 403, "headers": {"Content-Type": "text/plain; charset=utf-8"}, "body": str(res.get("error") or "Ошибка handoff")}
         return {
             "statusCode": 302,
             "headers": {"Location": str(res["redirect_url"]), "Content-Type": "text/plain; charset=utf-8"},
@@ -217,6 +238,7 @@ def dispatch_http_request(
             filter_ha_id=filter_ha_id,
             filter_service_type=filter_service_type,
             filter_auth=filter_auth,
+            host_address=_extract_host_badge(headers),
         )
         return _html_response(page)
 
@@ -575,7 +597,8 @@ def _make_handler(store: SuperadminStore) -> type[BaseHTTPRequestHandler]:
             q = {k: (v[0] if v else "") for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else ""
-            resp = dispatch_http_request(store, method, parsed.path, query_params=q, body_text=body)
+            hdrs = {k: v for k, v in self.headers.items()}
+            resp = dispatch_http_request(store, method, parsed.path, query_params=q, body_text=body, headers=hdrs)
             status = int(resp.get("statusCode") or 200)
             self.send_response(status)
             for hk, hv in (resp.get("headers") or {}).items():
@@ -666,4 +689,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261229T1525Z-9e4a1c3b | src/runner.py | pass auth filter to dashboard
+# BUILD_END: bld-20261230T1000Z-3c7e1a9d | src/runner.py | pass Host header to UI and add /api/v1/handoff + plain error

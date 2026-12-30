@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1525Z-9e4a1c3b | tests/test_superadmin.py
+# FILE_BUILD: bld-20261230T1000Z-3c7e1a9d | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1005,6 +1005,22 @@ class ClimateSuperadminTests(unittest.TestCase):
             store.close()
 
 
+    def test_v037_header_host_badge_and_handoff_no_redirect(self) -> None:
+        import runner
+
+        r_page = runner.dispatch_http_request(self.store, "GET", "/", headers={"Host": "superadmin.local:8101"})
+        self.assertEqual(r_page["statusCode"], 200)
+        self.assertIn("superadmin.local:8101", r_page["body"])
+        self.assertIn("openInstanceHandoff", r_page["body"])
+
+        r_api = runner.dispatch_http_request(self.store, "GET", "/api/v1/handoff", query_params={"instance_id": "missing"})
+        self.assertEqual(r_api["statusCode"], 404)
+        self.assertFalse(json.loads(r_api["body"])["ok"])
+
+        r_ho = runner.dispatch_http_request(self.store, "GET", "/handoff", query_params={"instance_id": "missing"})
+        self.assertEqual(r_ho["statusCode"], 404)
+        self.assertNotIn("Location", r_ho.get("headers") or {})
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261229T1525Z-9e4a1c3b | tests/test_superadmin.py | add v0.3.6 UI, auth filter, and clone history tests
+# BUILD_END: bld-20261230T1000Z-3c7e1a9d | tests/test_superadmin.py | add v0.3.6 UI, auth filter, and clone history tests

@@ -1,8 +1,6 @@
 {
-  "build_id": "bld-20261229T1525Z-9e4a1c3b",
-  "version": "0.3.6",
-  "branch": "local",
-  "commit_message": "bld-20261229T1525Z-9e4a1c3b: v0.3.6 auth filter, key/crossed-key badges, simplified row actions, and Instance(host) clone history",
+  "build_id": "bld-20261230T1005Z-7e3a6c4b",
+  "version": "0.3.7",
   "files": [
     "src/config.py",
     "src/cloner.py",
@@ -11,5 +9,7 @@
     "tests/test_superadmin.py",
     "build_manifest.json"
   ],
+  "branch": "local",
+  "commit_message": "bld-20261230T1005Z-7e3a6c4b: header host badge and handoff error without duplicate tab (v0.3.7)",
   "post_deploy": ""
 }

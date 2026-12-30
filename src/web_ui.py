@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261229T1525Z-9e4a1c3b | src/web_ui.py
+# FILE_BUILD: bld-20261230T1000Z-3c7e1a9d | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -157,6 +157,7 @@ def render_dashboard_page(
     filter_ha_id: str = "",
     filter_service_type: str = "",
     filter_auth: str = "",
+    host_address: str = "",
 ) -> str:
     instances = store.list_instances_with_snapshots()
     ha_hosts = store.list_ha_hosts()
@@ -268,7 +269,7 @@ def render_dashboard_page(
                     f'onclick="{pair_onclick}" title="Не авторизован — нажмите для привязки" aria-label="Не авторизован">{_ICON_KEY_OFF}</button>'
                 )
             name_cell = (
-                f'<div class="inst-title"><a href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener">{html.escape(eff_name)}</a>{pair_badge}</div>'
+                f'<div class="inst-title"><a href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener"{" data-instance-id=\"" + html.escape(iid, quote=True) + "\" onclick=\"return openInstanceHandoff(this, event);\"" if trusted_kid else ""}>{html.escape(eff_name)}</a>{pair_badge}</div>'
                 f'<div class="sub-meta">{" · ".join(meta_parts)}</div>'
                 f'<div class="sub-meta" style="opacity:0.75;">{html.escape(int_url)}</div>'
             )
@@ -691,7 +692,7 @@ def render_dashboard_page(
   <div class="wrap">
     <header>
       <div class="inline-row">
-        <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span></div>
+        <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span>{f' <span class="ver" title="Адрес суперадминки">{html.escape(host_address)}</span>' if host_address else ""}</div>
         <nav class="inline-row" style="gap:6px;">
           <a class="btn sm {"primary" if active_tab == "main" else ""}" href="/?tab=main">Инстансы</a>
           <a class="btn sm {"primary" if active_tab == "hosts" else ""}" href="/?tab=hosts">Хосты</a>
@@ -915,6 +916,36 @@ def render_dashboard_page(
 
   <script>
     var _isEditMode = false;
+    function showInlineFlash(msg) {{
+      var wrap = document.querySelector('.wrap');
+      if (!wrap) return;
+      var old = document.getElementById('inlineFlashBanner');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      var div = document.createElement('div');
+      div.id = 'inlineFlashBanner';
+      div.className = 'flash err';
+      div.textContent = String(msg || '');
+      var hdr = wrap.querySelector('header');
+      if (hdr && hdr.nextSibling) wrap.insertBefore(div, hdr.nextSibling);
+      else wrap.appendChild(div);
+    }}
+    async function openInstanceHandoff(el, ev) {{
+      var iid = el && el.getAttribute ? (el.getAttribute('data-instance-id') || '') : '';
+      if (!iid || !window.fetch) return true;
+      if (ev && ev.preventDefault) ev.preventDefault();
+      try {{
+        var resp = await fetch('/api/v1/handoff?instance_id=' + encodeURIComponent(iid));
+        var data = await resp.json();
+        if (data && data.ok && data.redirect_url) {{
+          window.open(data.redirect_url, '_blank', 'noopener');
+        }} else {{
+          showInlineFlash((data && data.error) || ('Ошибка handoff (HTTP ' + resp.status + ')'));
+        }}
+      }} catch (err) {{
+        showInlineFlash('Ошибка перехода в инстанс: ' + (err && err.message ? err.message : err));
+      }}
+      return false;
+    }}
     function applyInstFilters() {{
       var hEl = document.getElementById('fFilterHaId');
       var tEl = document.getElementById('fFilterServiceType');
@@ -1566,4 +1597,4 @@ def render_dashboard_page(
 </body>
 </html>
 """
-# BUILD_END: bld-20261229T1525Z-9e4a1c3b | src/web_ui.py | add auth filter, key/crossed-key badges, simplify row actions
+# BUILD_END: bld-20261230T1000Z-3c7e1a9d | src/web_ui.py | header host badge and non-redirecting handoff error handling
