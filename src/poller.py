@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | src/poller.py
+# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -334,6 +334,15 @@ def probe_instance(
 
     app_type_raw = str(data.get("appliance_type") or data.get("addon_type") or "").strip().lower()
     stype_raw = str(data.get("service_type") or app_type_raw or "").strip().lower()
+    if stype_raw in ("climate_superadmin", "climate-superadmin", "superadmin") or (
+        "instances_count" in data and "poll_interval_sec" in data and "ha_ok" not in data
+    ):
+        return {
+            "ok": False,
+            "internal_url": base_url,
+            "is_superadmin": True,
+            "error": "Обнаружен инстанс Climate Superadmin (не является управляемым контроллером).",
+        }
     if stype_raw:
         stype = normalize_service_type(stype_raw)
     else:
@@ -382,6 +391,8 @@ def probe_instance(
         "ha_location_name": ha_loc,
         "sandbox": data.get("sandbox"),
         "ha_ok": data.get("ha_ok"),
+        "ha_error": str(data.get("ha_error") or "").strip(),
+        "ha_target": str(data.get("ha_target") or "").strip(),
         "db_ok": _extract_db_ok(data.get("db_ok")),
         "rooms": data.get("rooms"),
         "instance_uuid": str(data.get("instance_uuid") or ""),
@@ -612,7 +623,7 @@ def discover_host_instances(
 
     def _probe_port(p_num: int) -> dict[str, Any] | None:
         res = probe_instance(f"{host_base}:{p_num}", existing_ids=existing_ids, timeout=timeout)
-        if not res.get("ok"):
+        if not res.get("ok") or res.get("is_superadmin"):
             return None
         int_url = str(res.get("internal_url") or "").rstrip("/")
         uuid_val = str(res.get("instance_uuid") or "").strip()
@@ -905,4 +916,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20261230T1200Z-4d9e2a1c | src/poller.py | avoid silent pass on error payload parse
+# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/poller.py | skip superadmin in discover/probe and propagate ha_error/ha_target

@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | src/web_ui.py
+# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -107,12 +107,17 @@ def _mode_badge(sandbox: Any, online: Any) -> str:
     return '<span class="badge on">Боевой</span>'
 
 
-def _ha_badge(ha_ok: Any, online: Any) -> str:
+def _ha_badge(ha_ok: Any, online: Any, ha_error: str = "", ha_target: str = "") -> str:
     if not online or ha_ok is None:
         return '<span class="badge muted">—</span>'
     if ha_ok:
         return '<span class="badge on">Подключён</span>'
-    return '<span class="badge err">Нет связи</span>'
+    err_s = str(ha_error or "").strip()
+    tgt_s = str(ha_target or "").strip()
+    tip = f"{err_s} ({tgt_s})" if (err_s and tgt_s) else (err_s or tgt_s)
+    title_attr = f' title="{html.escape(tip, quote=True)}"' if tip else ""
+    reason_html = f'<div class="sub-reason err">{html.escape(err_s)}</div>' if err_s else ""
+    return f'<span class="badge err"{title_attr}>Нет связи</span>{reason_html}'
 
 
 def _health_badge(state: Any, reason: str = "") -> str:
@@ -145,6 +150,8 @@ def _inst_to_modal_dict(inst: dict[str, Any]) -> dict[str, Any]:
         "version": str(inst.get("version") or ""),
         "sandbox": inst.get("sandbox"),
         "ha_ok": inst.get("ha_ok"),
+        "ha_error": str(inst.get("ha_error") or ""),
+        "ha_target": str(inst.get("ha_target") or ""),
         "online": bool(inst.get("online")),
         "ha_id": str(inst.get("ha_id") or ""),
         "instance_uuid": str(inst.get("instance_uuid") or ""),
@@ -253,19 +260,23 @@ def _render_instance_row(inst: dict[str, Any], ha_hosts_by_id: dict[str, dict[st
         )
 
     actions_cell = (
-        f'<div class="row-actions">'
-        f'<form method="post" action="/action" style="margin:0;">'
-        f'<input type="hidden" name="action" value="poll_one">'
-        f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
-        f'<button type="submit" class="btn sm icon-btn" title="Опросить" aria-label="Опросить">{_ICON_POLL}</button>'
-        f"</form>"
-        f"{dl_btns}"
+        f'<div class="row-actions-stack">'
+        f'<div class="row-actions row-actions-top">'
         f'<button type="button" class="btn sm icon-btn" onclick="openInstModal(this)" data-inst="{html.escape(edit_payload, quote=True)}" title="Редактировать" aria-label="Редактировать">{_ICON_EDIT}</button>'
         f'<form method="post" action="/action" style="margin:0;" onsubmit="return confirm({html.escape(del_confirm, quote=True)});">'
         f'<input type="hidden" name="action" value="delete_instance">'
         f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
         f'<button type="submit" class="btn sm icon-btn danger-ghost" title="Удалить" aria-label="Удалить">{_ICON_DELETE}</button>'
         f"</form>"
+        f"</div>"
+        f'<div class="row-actions row-actions-bottom">'
+        f'<form method="post" action="/action" style="margin:0;">'
+        f'<input type="hidden" name="action" value="poll_one">'
+        f'<input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">'
+        f'<button type="submit" class="btn sm icon-btn" title="Опросить" aria-label="Опросить">{_ICON_POLL}</button>'
+        f"</form>"
+        f"{dl_btns}"
+        f"</div>"
         f"</div>"
     )
 
@@ -283,7 +294,7 @@ def _render_instance_row(inst: dict[str, Any], ha_hosts_by_id: dict[str, dict[st
         f"<td>{host_cell}</td>"
         f"<td>{_type_badge(str(inst.get('effective_type') or 'ac'), str(inst.get('appliance_type') or ''))}</td>"
         f"<td>{_mode_badge(inst.get('sandbox'), online)}</td>"
-        f"<td>{_ha_badge(inst.get('ha_ok'), online)}</td>"
+        f"<td>{_ha_badge(inst.get('ha_ok'), online, str(inst.get('ha_error') or ''), str(inst.get('ha_target') or ''))}</td>"
         f"<td>{_health_badge(inst.get('health_state'), str(inst.get('health_reason') or ''))}</td>"
         f'<td class="mono">{html.escape(_fmt_ts(inst.get("polled_at")))}</td>'
         f"<td>{actions_cell}</td>"
@@ -945,4 +956,4 @@ def render_dashboard_page(
         modals_html=_render_modals(ha_host_opts, probe_ports_str, active_cidrs_str),
         script_js=render_dashboard_script(init_edit_json, discover_ha_json),
     )
-# BUILD_END: bld-20261230T1200Z-4d9e2a1c | src/web_ui.py | decompose render_dashboard_page and extract CSS/JS to src/ui_assets.py
+# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/web_ui.py | two-row instance actions and ha_error display under HA badge

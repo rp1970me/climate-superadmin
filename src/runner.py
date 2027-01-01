@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | src/runner.py
+# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/runner.py
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -83,6 +83,7 @@ def _handle_health(store: SuperadminStore) -> dict[str, Any]:
         {
             "ok": bool(db_ok),
             "db_ok": db_ok,
+            "service_type": "climate_superadmin",
             "version": APP_VERSION,
             "instances_count": len(store.list_instances()),
             "poll_interval_sec": store.get_poll_interval_sec(),
@@ -842,4 +843,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20261230T1200Z-4d9e2a1c | src/runner.py | decompose dispatch_http_request into route handlers and _ACTION_HANDLERS
+# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/runner.py | include service_type=climate_superadmin in /health

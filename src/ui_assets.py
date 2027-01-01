@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1240Z-c3d4e5f6 | src/ui_assets.py
+# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/ui_assets.py
 DASHBOARD_CSS = r"""  :root {
     --bg: #f4f6f8;
     --card: #ffffff;
@@ -24,6 +24,7 @@ DASHBOARD_CSS = r"""  :root {
   .inst-title a:hover { text-decoration: underline; }
   .sub-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .sub-reason { font-size: 12px; color: #9a6700; margin-top: 4px; max-width: 240px; }
+  .sub-reason.err { color: #a40e26; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: nowrap; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; white-space: nowrap; }
   .badge.on { background: #dafbe1; color: #116329; }
@@ -42,6 +43,7 @@ DASHBOARD_CSS = r"""  :root {
   .btn.primary:hover { filter: brightness(0.95); }
   .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
   .inline-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .row-actions-stack { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
   .row-actions { display: flex; flex-wrap: nowrap; gap: 5px; align-items: center; }
   input[type="text"], input[type="number"], select { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; background: #fff; color: var(--text); }
   input.readonly-port { background: #f6f8fa; color: var(--muted); cursor: not-allowed; }
@@ -307,7 +309,10 @@ _DASHBOARD_JS_TMPL = r"""    var _isEditMode = false;
       if (info.sandbox === true || info.sandbox === 1) items.push(['Режим', 'Песочница']);
       else if (info.sandbox === false || info.sandbox === 0) items.push(['Режим', 'Боевой']);
       if (info.ha_ok === true || info.ha_ok === 1) items.push(['Home Assistant', 'Подключён']);
-      else if (info.ha_ok === false || info.ha_ok === 0) items.push(['Home Assistant', 'Нет связи']);
+      else if (info.ha_ok === false || info.ha_ok === 0) {
+        items.push(['Home Assistant', info.ha_error ? ('Нет связи (' + info.ha_error + ')') : 'Нет связи']);
+        if (info.ha_target) items.push(['Адрес HA', info.ha_target]);
+      }
       if (info.instance_name) items.push(['Имя из /health', info.instance_name]);
       if (info.host_id) items.push(['Host ID', info.host_id]);
       if (info.instance_uuid) items.push(['Instance UUID', info.instance_uuid]);
@@ -354,6 +359,8 @@ _DASHBOARD_JS_TMPL = r"""    var _isEditMode = false;
         version: data.version,
         sandbox: data.sandbox,
         ha_ok: data.ha_ok,
+        ha_error: data.ha_error || '',
+        ha_target: data.ha_target || '',
         instance_name: data.instance_name || data.display_name || '',
         host_id: data.host_id || '',
         instance_uuid: data.instance_uuid || '',
@@ -410,6 +417,8 @@ _DASHBOARD_JS_TMPL = r"""    var _isEditMode = false;
           version: data.version,
           sandbox: data.online ? data.sandbox : null,
           ha_ok: data.online ? data.ha_ok : null,
+          ha_error: data.online ? (data.ha_error || '') : '',
+          ha_target: data.online ? (data.ha_target || '') : '',
           instance_name: data.snap_instance_name || data.effective_name || '',
           listen_ports: data.listen_ports || ''
         });
@@ -814,4 +823,4 @@ def render_dashboard_script(init_edit_json: str, discover_ha_id_json: str) -> st
         .replace("__INIT_EDIT_JSON__", init_edit_json)
         .replace("__DISCOVER_HA_ID_JSON__", discover_ha_id_json)
     )
-# BUILD_END: bld-20261230T1240Z-c3d4e5f6 | src/ui_assets.py | fix regex escaping in raw JS template
+# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/ui_assets.py | add two-row actions CSS and ha_error/ha_target in info box

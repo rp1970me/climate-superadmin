@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1200Z-4d9e2a1c | src/storage.py
+# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/storage.py
 import ipaddress
 import json
 import sqlite3
@@ -404,7 +404,7 @@ class SuperadminStore:
                     p.appliance_type, p.uptime_sec,
                     p.sandbox, p.db_ok, p.ha_ok, p.rooms_count,
                     p.last_cron_at, p.last_cron_ok,
-                    p.health_state, p.health_reason, p.polled_at, p.listen_ports
+                    p.health_state, p.health_reason, p.raw_json, p.polled_at, p.listen_ports
                 FROM instances i
                 LEFT JOIN poll_snapshots p ON p.instance_id = i.instance_id
                 ORDER BY i.sort_order ASC, i.instance_id ASC
@@ -413,6 +413,19 @@ class SuperadminStore:
             out: list[dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
+                raw_s = d.pop("raw_json", None)
+                ha_err = ""
+                ha_tgt = ""
+                if raw_s:
+                    try:
+                        raw_obj = json.loads(raw_s)
+                        if isinstance(raw_obj, dict):
+                            ha_err = str(raw_obj.get("ha_error") or "").strip()
+                            ha_tgt = str(raw_obj.get("ha_target") or "").strip()
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        pass
+                d["ha_error"] = ha_err
+                d["ha_target"] = ha_tgt
                 d["effective_name"] = str(d.get("snap_instance_name") or d.get("display_name") or d.get("instance_id") or "")
                 d["effective_type"] = normalize_service_type(d.get("snap_service_type") or d.get("appliance_type") or d.get("service_type"))
                 out.append(d)
@@ -690,4 +703,4 @@ class SuperadminStore:
             else:
                 self._conn.execute("UPDATE instances SET ha_id = '' WHERE ha_id = ?", (clean,))
             return cur.rowcount > 0
-# BUILD_END: bld-20261230T1200Z-4d9e2a1c | src/storage.py | clean orphan poll_snapshots on host delete and schema init
+# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/storage.py | extract ha_error and ha_target from poll snapshot raw_json

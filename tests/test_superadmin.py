@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1240Z-c3d4e5f6 | tests/test_superadmin.py
+# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1149,6 +1149,67 @@ class ClimateSuperadminTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, msg=res.stderr)
 
 
+
+    def test_v0311_ha_error_badge_two_row_actions_and_skip_superadmin_discover(self) -> None:
+        from web_ui import render_dashboard_page
+
+        # 1. /health exposes service_type=climate_superadmin
+        r_h = runner.dispatch_http_request(self.store, "GET", "/health")
+        self.assertEqual(r_h["statusCode"], 200)
+        self.assertEqual(json.loads(r_h["body"]).get("service_type"), "climate_superadmin")
+
+        # 2. discover_host_instances skips both new and legacy superadmin /health responses
+        self.store.upsert_ha_host(ha_id="ha-d1", name="Main HA", internal_host="http://ha-d1")
+        ha_obj = self.store.get_ha_host("ha-d1")
+
+        def _fake_http(url, *, method="GET", body_text=None, headers=None, timeout=8.0):
+            if url == "http://ha-d1:8101/health":
+                return 200, {"ok": True, "db_ok": True, "service_type": "climate_superadmin", "version": "0.3.11"}, "{}", ""
+            if url == "http://ha-d1:8102/health":
+                return 200, {"ok": True, "db_ok": True, "version": "0.3.10", "instances_count": 2, "poll_interval_sec": 300}, "{}", ""
+            if url == "http://ha-d1:8098/health":
+                return 200, {"ok": True, "db_ok": True, "ha_ok": False, "ha_error": "HTTP 401", "ha_target": "http://ha:8123", "service_type": "smart_ic", "version": "2.0.75", "instance_name": "Smart-IC"}, "{}", ""
+            return 0, None, "", "refused"
+
+        with mock.patch.object(poller, "http_json_request", side_effect=_fake_http):
+            disc = poller.discover_host_instances(ha_obj, probe_ports=[8098, 8101, 8102])
+        self.assertTrue(disc["ok"])
+        self.assertEqual(len(disc["found"]), 1)
+        self.assertEqual(disc["found"][0]["port"], 8098)
+        self.assertEqual(disc["found"][0]["ha_error"], "HTTP 401")
+
+        # 3. Dashboard renders ha_error under HA badge and 2-row actions (edit/delete on top, poll/logs/telemetry below)
+        self.store.upsert_instance(
+            instance_id="ic-1",
+            display_name="Smart-IC",
+            service_type="ac",
+            internal_url="http://ha-d1:8098",
+            ha_id="ha-d1",
+            trusted_kid="kid-1",
+        )
+        self.store.save_poll_snapshot({
+            "instance_id": "ic-1",
+            "online": True,
+            "ha_ok": False,
+            "health_state": "healthy",
+            "raw": {"ok": True, "ha_ok": False, "ha_error": "DNS: не найден хост ha", "ha_target": "http://ha:8123"},
+        })
+        html_out = render_dashboard_page(self.store)
+        self.assertIn("Нет связи", html_out)
+        self.assertIn("DNS: не найден хост ha", html_out)
+        self.assertIn("row-actions-top", html_out)
+        self.assertIn("row-actions-bottom", html_out)
+        top_idx = html_out.index("row-actions-top")
+        bot_idx = html_out.index("row-actions-bottom")
+        top_block = html_out[top_idx:bot_idx]
+        self.assertIn("openInstModal(this)", top_block)
+        self.assertIn("delete_instance", top_block)
+        self.assertNotIn("poll_one", top_block)
+        bot_block = html_out[bot_idx:bot_idx + 1200]
+        self.assertIn("poll_one", bot_block)
+        self.assertIn("downloadInstFile('logs'", bot_block)
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20261230T1240Z-c3d4e5f6 | tests/test_superadmin.py | add JS syntax validation test via node --check
+# BUILD_END: bld-20270101T1140Z-3a7c9e2f | tests/test_superadmin.py | add v0.3.11 tests for ha_error badge, 2-row actions, and superadmin discover filter
