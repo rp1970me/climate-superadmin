@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | src/runner.py
+# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | src/runner.py
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -726,7 +726,8 @@ def _handle_api_instance_logs(store: SuperadminStore, iid: str, q: dict[str, str
     except (TypeError, ValueError):
         tail_n = 100
     lvl = str(q.get("level") or "").strip()
-    res = fetch_instance_logs(store, inst, tail=tail_n, level=lvl)
+    since_s = str(q.get("since") or "").strip()
+    res = fetch_instance_logs(store, inst, tail=tail_n, level=lvl, since=since_s)
     sc = 200 if res.get("ok") else int(res.get("status") or 502)
     return _json_response(res, status_code=sc)
 
@@ -913,4 +914,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20270102T0945Z-9a2d5c1e | src/runner.py | add POST /api/v1/instances/{id}/poll and poll_hosts
+# BUILD_END: bld-20270102T1000Z-4c8e2a1f | src/runner.py | forward since param in /api/v1/instances/{id}/logs

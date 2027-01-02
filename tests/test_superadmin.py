@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | tests/test_superadmin.py
+# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1324,6 +1324,51 @@ class ClimateSuperadminTests(unittest.TestCase):
             self.assertTrue(d_poll["ok"])
             self.assertEqual(d_poll["snapshot"]["version"], "2.0.78")
 
+    def test_v0314_tab_order_room_badges_popover_and_log_filters(self) -> None:
+        self.store.upsert_instance(
+            instance_id="ic-1",
+            display_name="Smart-IC",
+            service_type="ac",
+            internal_url="http://ha-d1:8098",
+            trusted_kid="kid-1",
+        )
+        r_det = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "details", "instance_id": "ic-1"})
+        self.assertEqual(r_det["statusCode"], 200)
+        body = r_det["body"]
+        # Tab order: Хосты -> Инстансы -> Подробно -> Настройки
+        idx_h = body.index('href="/?tab=hosts"')
+        idx_m = body.index('href="/?tab=main"')
+        idx_d = body.index('href="/?tab=details"')
+        idx_s = body.index('href="/?tab=settings"')
+        self.assertTrue(idx_h < idx_m < idx_d < idx_s)
+
+        # Log filters present with expected defaults
+        self.assertIn('id="fLogDate"', body)
+        self.assertIn('id="fLogSeverity"', body)
+        self.assertIn('id="fLogScope"', body)
+        self.assertIn('<option value="warning" selected>', body)
+        self.assertIn('<option value="system" selected>', body)
+
+        # Room title emphasis, room log badge aggregation, and pair popover outside </details>
+        self.assertIn("room-title-wrap", body)
+        self.assertIn("roomLogWorst", body)
+        self.assertIn("'</details>' +\n            logUi.pop", body)
+        self.assertIn("reloadDetailsLogs", body)
+
+        # /api/v1/instances/{id}/logs forwards since param
+        seen_urls = []
+        def _fake_http(url, method="GET", body_text="", headers=None, timeout=8.0):
+            seen_urls.append(url)
+            return 200, {"ok": True, "entries": []}, "", ""
+        with unittest.mock.patch("poller.http_json_request", side_effect=_fake_http), unittest.mock.patch("poller.build_controller_auth_headers", return_value={"Authorization": "Bearer t"}):
+            r_logs = runner.dispatch_http_request(
+                self.store, "GET", "/api/v1/instances/ic-1/logs",
+                query_params={"level": "warn,error", "tail": "300", "since": "2027-01-01T00:00:00Z"},
+            )
+            self.assertEqual(r_logs["statusCode"], 200)
+            self.assertTrue(any("since=2027-01-01T00%3A00%3A00Z" in u for u in seen_urls))
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20270102T0945Z-9a2d5c1e | tests/test_superadmin.py | test v0.3.13 smart poll, scoped logs isolation, health modal, and details auto-load
+# BUILD_END: bld-20270102T1000Z-4c8e2a1f | tests/test_superadmin.py | test v0.3.14 tab order, room badges, popover, and log filters

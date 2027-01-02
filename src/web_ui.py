@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | src/web_ui.py
+# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -938,7 +938,25 @@ def _render_details_tab(
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Системные предупреждения и ошибки</h3></div>
+      <div class="card-head">
+        <h3>Журнал событий</h3>
+        <div class="log-filter-bar">
+          <label class="sub-meta" for="fLogDate">Дата:</label>
+          <input type="date" id="fLogDate" onchange="reloadDetailsLogs({iid_js})">
+          <label class="sub-meta" for="fLogSeverity">Уровень:</label>
+          <select id="fLogSeverity" onchange="reloadDetailsLogs({iid_js})">
+            <option value="warning" selected>Предупреждения (warning+)</option>
+            <option value="error">Только ошибки (error)</option>
+            <option value="all">Все (вкл. info)</option>
+          </select>
+          <label class="sub-meta" for="fLogScope">Объект:</label>
+          <select id="fLogScope" onchange="renderFilteredDetailsLogs()">
+            <option value="system" selected>System</option>
+            <option value="device">User device</option>
+            <option value="all">Все</option>
+          </select>
+        </div>
+      </div>
       {logs_init}
     </div>
     """
@@ -1003,9 +1021,9 @@ def _render_page_shell(
       <div class="inline-row" style="gap:8px;">
         <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span>{host_badge}</div>
         <nav class="inline-row" style="gap:5px;">
+          <a class="btn sm {"primary" if active_tab == "hosts" else ""}" href="/?tab=hosts">Хосты</a>
           <a class="btn sm {"primary" if active_tab == "main" else ""}" href="/?tab=main">Инстансы</a>
           <a class="btn sm {"primary" if active_tab == "details" else ""}" href="/?tab=details">Подробно</a>
-          <a class="btn sm {"primary" if active_tab == "hosts" else ""}" href="/?tab=hosts">Хосты</a>
           <a class="btn sm {"primary" if active_tab in ("settings", "system") else ""}" href="/?tab=settings">Настройки</a>
         </nav>
       </div>
@@ -1136,4 +1154,4 @@ def render_dashboard_page(
         script_js=render_dashboard_script(init_edit_json, discover_ha_json, init_details_json),
         details_iid=active_details_iid,
     )
-# BUILD_END: bld-20270102T0945Z-9a2d5c1e | src/web_ui.py | compact header, smart poll button, health modal, remove UUID/Host ID
+# BUILD_END: bld-20270102T1000Z-4c8e2a1f | src/web_ui.py | reorder tabs and add log filters on details tab

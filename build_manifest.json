@@ -1,9 +1,9 @@
 {
-  "build_id": "bld-20270102T0945Z-9a2d5c1e",
+  "build_id": "bld-20270102T1000Z-4c8e2a1f",
   "project": "climate-superadmin",
   "branch": "local",
-  "version": "0.3.13",
-  "commit_message": "v0.3.13: compact header, smart poll button, health modal, scoped logs isolation, 3-level rooms accordion",
+  "version": "0.3.14",
+  "commit_message": "v0.3.14: tab order, room emphasis & log badge, pair popover outside details, log filters & E2E",
   "files": [
     "src/config.py",
     "src/poller.py",
@@ -11,7 +11,7 @@
     "src/web_ui.py",
     "src/ui_assets.py",
     "tests/test_superadmin.py",
+    "tests/ui_e2e.py",
     "build_manifest.json"
-  ],
-  "post_deploy": ""
+  ]
 }

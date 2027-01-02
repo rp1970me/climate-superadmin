@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | src/ui_assets.py
+# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | src/ui_assets.py
 DASHBOARD_CSS = r"""  :root {
     --bg: #f4f6f8;
     --card: #ffffff;
@@ -86,7 +86,10 @@ DASHBOARD_CSS = r"""  :root {
   .details-v { font-weight: 600; color: var(--text); word-break: break-word; }
   .room-acc { border-bottom: 1px solid #eaeef2; }
   .room-acc:last-child { border-bottom: 0; }
-  .room-acc > summary { padding: 9px 4px; cursor: pointer; font-weight: 600; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; list-style: none; }
+  .room-acc > summary { padding: 10px 4px; cursor: pointer; font-weight: 700; font-size: 15.5px; color: var(--text); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; list-style: none; }
+  .room-title-wrap { display: inline-flex; align-items: center; gap: 7px; }
+  .log-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .log-filter-bar input[type="date"], .log-filter-bar select { padding: 4px 7px; font-size: 12px; }
   .room-acc > summary::-webkit-details-marker { display: none; }
   .room-acc > summary:hover { background: #fafbfc; }
   .room-acc-body { padding: 4px 0 10px 14px; display: flex; flex-direction: column; gap: 4px; }
@@ -326,7 +329,17 @@ _DASHBOARD_JS_TMPL = r"""
         if (grp.meta && grp.meta.area_m2 != null) dims.push(grp.meta.area_m2 + ' м²');
         if (grp.meta && grp.meta.height_m != null) dims.push('h=' + grp.meta.height_m + ' м');
         var dimStr = dims.length ? (' <span class="sub-meta">(' + escHtml(dims.join(', ')) + ')</span>') : '';
+        var roomLogWorst = '';
+        grp.pairs.forEach(function(p) {
+          var st = p && p.log_health ? String(p.log_health.status || '') : '';
+          if (st === 'error') roomLogWorst = 'error';
+          else if (st === 'warn' && roomLogWorst !== 'error') roomLogWorst = 'warn';
+        });
+        var roomLogBadge = '';
+        if (roomLogWorst === 'error') roomLogBadge = '<span class="badge err">Лог: Ошибки</span>';
+        else if (roomLogWorst === 'warn') roomLogBadge = '<span class="badge warn">Лог: Предупреждения</span>';
         var cntBadges = '<span class="inline-row" style="gap:6px;">' +
+          roomLogBadge +
           '<span class="badge info">Пар: ' + grp.pairs.length + '</span>' +
           (grp.sensors.length ? '<span class="badge neutral">Датчиков: ' + grp.sensors.length + '</span>' : '') +
           '</span>';
@@ -362,9 +375,9 @@ _DASHBOARD_JS_TMPL = r"""
                 '<div class="pair-acc-head"><strong>' + escHtml(pname) + '</strong> ' + badges.join(' ') + '</div>' +
                 '<div class="pair-acc-meta">' + metrics.join(' · ') + '</div>' +
               '</summary>' +
-              logUi.pop +
               _renderPairComponentsHtml(p, isVent) +
-            '</details>'
+            '</details>' +
+            logUi.pop
           );
         });
 
@@ -389,8 +402,9 @@ _DASHBOARD_JS_TMPL = r"""
           bodyParts.push('<div class="sub-meta">В этой комнате нет привязанных пар и датчиков.</div>');
         }
 
+        var roomIco = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--primary);flex:0 0 auto;" aria-hidden="true"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5z"></path><polyline points="9 21 9 13 15 13 15 21"></polyline></svg>';
         return '<details class="room-acc">' +
-          '<summary><span>&#9656; ' + escHtml(rname) + dimStr + '</span>' + cntBadges + '</summary>' +
+          '<summary><span class="room-title-wrap">&#9656; ' + roomIco + '<span>' + escHtml(rname) + dimStr + '</span></span>' + cntBadges + '</summary>' +
           '<div class="room-acc-body">' + bodyParts.join('') + '</div>' +
           '</details>';
       }).join('');
@@ -405,12 +419,109 @@ _DASHBOARD_JS_TMPL = r"""
       return false;
     }
 
+    var _detailsLogsEntries = [];
+    var _detailsLogsIid = '';
+
+    function _localDateIso(d) {
+      var dt = d || new Date();
+      var y = dt.getFullYear();
+      var m = String(dt.getMonth() + 1).padStart(2, '0');
+      var day = String(dt.getDate()).padStart(2, '0');
+      return y + '-' + m + '-' + day;
+    }
+
+    function _entryLocalDateIso(tsStr) {
+      var s = String(tsStr || '').trim();
+      if (!s) return '';
+      var dt = new Date(s);
+      if (isNaN(dt.getTime())) return s.slice(0, 10);
+      return _localDateIso(dt);
+    }
+
+    function renderFilteredDetailsLogs() {
+      var logsBox = document.getElementById('detailsLogsBox');
+      if (!logsBox) return;
+      var dateEl = document.getElementById('fLogDate');
+      var sevEl = document.getElementById('fLogSeverity');
+      var scopeEl = document.getElementById('fLogScope');
+      var dateVal = dateEl ? String(dateEl.value || '').trim() : '';
+      var sevVal = sevEl ? String(sevEl.value || 'warning').trim() : 'warning';
+      var scopeVal = scopeEl ? String(scopeEl.value || 'system').trim() : 'system';
+
+      var filtered = _detailsLogsEntries.filter(function(e) {
+        if (!e || typeof e !== 'object') return false;
+        if (dateVal && _entryLocalDateIso(e.ts) !== dateVal) return false;
+        var lvl = String(e.level || 'info').toLowerCase();
+        var isErr = (lvl === 'error' || lvl === 'err' || lvl === 'critical' || lvl === 'fatal');
+        var isWarn = (lvl === 'warn' || lvl === 'warning');
+        if (sevVal === 'error' && !isErr) return false;
+        if (sevVal === 'warning' && !(isErr || isWarn)) return false;
+        var scoped = _isScopedLogItem(e);
+        if (scopeVal === 'system' && scoped) return false;
+        if (scopeVal === 'device' && !scoped) return false;
+        return true;
+      });
+
+      if (!filtered.length) {
+        logsBox.innerHTML = '<div class="sub-meta">Записей журнала по выбранным фильтрам не найдено.</div>';
+        return;
+      }
+      logsBox.innerHTML = '<div class="log-warn-list">' + filtered.slice(-50).reverse().map(function(e) {
+        var lvl = String(e.level || 'info').toLowerCase();
+        var bCls = (lvl === 'error' || lvl === 'err' || lvl === 'critical' || lvl === 'fatal') ? 'err' : ((lvl === 'warn' || lvl === 'warning') ? 'warn' : 'info');
+        var det = '';
+        if (e.data && typeof e.data === 'object') det = JSON.stringify(e.data);
+        else if (e.details && typeof e.details === 'object') det = JSON.stringify(e.details);
+        return '<div class="log-warn-row"><span class="badge ' + bCls + '">' + escHtml(lvl.toUpperCase()) + '</span> ' +
+          '<span class="mono">' + escHtml(String(e.ts || '').replace('T', ' ').slice(0, 19)) + '</span> ' +
+          '<code>' + escHtml(e.event || '') + '</code>' +
+          (det ? (' <span class="sub-meta">' + escHtml(det.slice(0, 180)) + '</span>') : '') +
+          '</div>';
+      }).join('') + '</div>';
+    }
+
+    async function reloadDetailsLogs(iid) {
+      var targetIid = iid || _detailsLogsIid;
+      var logsBox = document.getElementById('detailsLogsBox');
+      if (!targetIid || !window.fetch) return Promise.resolve();
+      _detailsLogsIid = targetIid;
+      if (logsBox) logsBox.innerHTML = '<div class="sub-meta">Загрузка журнала...</div>';
+      var dateEl = document.getElementById('fLogDate');
+      if (dateEl && !dateEl.value) dateEl.value = _localDateIso(new Date());
+      var sevEl = document.getElementById('fLogSeverity');
+      var sevVal = sevEl ? String(sevEl.value || 'warning').trim() : 'warning';
+      var qs = ['tail=300'];
+      if (sevVal === 'error') qs.push('level=error');
+      else if (sevVal === 'warning') qs.push('level=warn,error');
+      if (dateEl && dateEl.value) {
+        var dParts = dateEl.value.split('-');
+        if (dParts.length === 3) {
+          var prevD = new Date(Date.UTC(Number(dParts[0]), Number(dParts[1]) - 1, Number(dParts[2]) - 1));
+          qs.push('since=' + encodeURIComponent(prevD.toISOString().slice(0, 10) + 'T00:00:00Z'));
+        }
+      }
+      try {
+        var lResp = await fetch('/api/v1/instances/' + encodeURIComponent(targetIid) + '/logs?' + qs.join('&'));
+        var lData = await lResp.json();
+        if (!logsBox) return;
+        if (lResp.ok && lData && lData.ok) {
+          _detailsLogsEntries = Array.isArray(lData.entries) ? lData.entries : [];
+          renderFilteredDetailsLogs();
+        } else {
+          logsBox.innerHTML = '<div class="alert err" style="margin:0;">' + escHtml((lData && lData.error) || ('HTTP ' + lResp.status)) + '</div>';
+        }
+      } catch (err) {
+        if (logsBox) logsBox.innerHTML = '<div class="alert err" style="margin:0;">Ошибка загрузки журнала: ' + escHtml(err && err.message ? err.message : err) + '</div>';
+      }
+    }
+
     async function loadDetailsData(iid, serviceType) {
       var acc = document.getElementById('detailsRoomsAccordion');
-      var logsBox = document.getElementById('detailsLogsBox');
       if (!iid || !window.fetch) return;
+      _detailsLogsIid = iid;
+      var dateEl = document.getElementById('fLogDate');
+      if (dateEl && !dateEl.value) dateEl.value = _localDateIso(new Date());
       if (acc) acc.innerHTML = '<div class="sub-meta">Загрузка комнат и устройств...</div>';
-      if (logsBox) logsBox.innerHTML = '<div class="sub-meta">Загрузка журнала...</div>';
 
       var roomsPromise = fetch('/api/v1/instances/' + encodeURIComponent(iid) + '/rooms')
         .then(function(rResp) {
@@ -427,38 +538,7 @@ _DASHBOARD_JS_TMPL = r"""
           if (acc) acc.innerHTML = '<div class="alert err" style="margin:0;">Ошибка загрузки комнат: ' + escHtml(err && err.message ? err.message : err) + '</div>';
         });
 
-      var logsPromise = fetch('/api/v1/instances/' + encodeURIComponent(iid) + '/logs?level=warn,error&tail=100')
-        .then(function(lResp) {
-          return lResp.json().then(function(lData) {
-            if (!logsBox) return;
-            if (lResp.ok && lData && lData.ok) {
-              var entries = (Array.isArray(lData.entries) ? lData.entries : []).filter(function(e) { return !_isScopedLogItem(e); });
-              if (!entries.length) {
-                logsBox.innerHTML = '<div class="sub-meta">Системных предупреждений и ошибок не найдено.</div>';
-              } else {
-                logsBox.innerHTML = '<div class="log-warn-list">' + entries.slice(-25).reverse().map(function(e) {
-                  var lvl = String(e.level || 'warn').toLowerCase();
-                  var bCls = (lvl === 'error' || lvl === 'err' || lvl === 'critical') ? 'err' : 'warn';
-                  var det = '';
-                  if (e.data && typeof e.data === 'object') det = JSON.stringify(e.data);
-                  else if (e.details && typeof e.details === 'object') det = JSON.stringify(e.details);
-                  return '<div class="log-warn-row"><span class="badge ' + bCls + '">' + escHtml(lvl.toUpperCase()) + '</span> ' +
-                    '<span class="mono">' + escHtml(String(e.ts || '').replace('T', ' ').slice(0, 19)) + '</span> ' +
-                    '<code>' + escHtml(e.event || '') + '</code>' +
-                    (det ? (' <span class="sub-meta">' + escHtml(det.slice(0, 180)) + '</span>') : '') +
-                    '</div>';
-                }).join('') + '</div>';
-              }
-            } else {
-              logsBox.innerHTML = '<div class="alert err" style="margin:0;">' + escHtml((lData && lData.error) || ('HTTP ' + lResp.status)) + '</div>';
-            }
-          });
-        })
-        .catch(function(err) {
-          if (logsBox) logsBox.innerHTML = '<div class="alert err" style="margin:0;">Ошибка загрузки журнала: ' + escHtml(err && err.message ? err.message : err) + '</div>';
-        });
-
-      await Promise.allSettled([roomsPromise, logsPromise]);
+      await Promise.allSettled([roomsPromise, reloadDetailsLogs(iid)]);
     }
 
     var _isEditMode = false;
@@ -1200,4 +1280,4 @@ def render_dashboard_script(init_edit_json: str, discover_ha_id_json: str, init_
         .replace("__DISCOVER_HA_ID_JSON__", discover_ha_id_json)
         .replace("__INIT_DETAILS_JSON__", init_details_json)
     )
-# BUILD_END: bld-20270102T0945Z-9a2d5c1e | src/ui_assets.py | 3-level flat rooms accordion, pair badges/logs, parallel auto-load, health modal
+# BUILD_END: bld-20270102T1000Z-4c8e2a1f | src/ui_assets.py | room title icon/badge, pair log popover outside details, log filters JS

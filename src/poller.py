@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | src/poller.py
+# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -855,6 +855,7 @@ def fetch_instance_logs(
     *,
     tail: int = 100,
     level: str = "",
+    since: str = "",
     timeout: float = HTTP_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     base_url = str(inst.get("internal_url") or "").rstrip("/")
@@ -864,6 +865,8 @@ def fetch_instance_logs(
     qs_params: dict[str, str] = {"tail": str(max(1, min(1000, int(tail))))}
     if str(level or "").strip():
         qs_params["level"] = str(level).strip()
+    if str(since or "").strip():
+        qs_params["since"] = str(since).strip()
     qs = urllib.parse.urlencode(qs_params)
     status, data, _raw, err = http_json_request(
         f"{base_url}/api/v1/logs?{qs}",
@@ -995,4 +998,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20270102T0945Z-9a2d5c1e | src/poller.py | ignore device/room-scoped log entries in system health badge
+# BUILD_END: bld-20270102T1000Z-4c8e2a1f | src/poller.py | support since filter in fetch_instance_logs
