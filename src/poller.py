@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/poller.py
+# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -806,6 +806,76 @@ def download_instance_telemetry(store: SuperadminStore, inst: dict[str, Any], *,
     )
 
 
+def fetch_instance_rooms(
+    store: SuperadminStore,
+    inst: dict[str, Any],
+    *,
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    base_url = str(inst.get("internal_url") or "").rstrip("/")
+    hdrs = build_controller_auth_headers(store, inst)
+    if not hdrs:
+        return {"ok": False, "status": 401, "error": "Инстанс не привязан доверенным ключом."}
+    status, data, _raw, err = http_json_request(
+        f"{base_url}/api/v1/rooms",
+        headers=hdrs,
+        timeout=timeout,
+    )
+    if status != 200 or not isinstance(data, dict) or not data.get("ok"):
+        err_code = str(data.get("error") or "") if isinstance(data, dict) else ""
+        detail = err_code or err or f"HTTP {status}"
+        if handle_controller_auth_error(store, inst, status, err_code):
+            return {
+                "ok": False,
+                "status": 401,
+                "revoked": True,
+                "error": f"Ключ контроллера отозван на инстансе ({detail}) — привяжите заново.",
+            }
+        return {"ok": False, "status": status or 502, "error": f"Не удалось получить комнаты: {detail}"}
+    return {
+        "ok": True,
+        "rooms": data.get("rooms") if isinstance(data.get("rooms"), list) else [],
+        "rooms_catalog": data.get("rooms_catalog") if isinstance(data.get("rooms_catalog"), list) else [],
+        "room_sensors": data.get("room_sensors") if isinstance(data.get("room_sensors"), list) else [],
+    }
+
+
+def fetch_instance_logs(
+    store: SuperadminStore,
+    inst: dict[str, Any],
+    *,
+    tail: int = 100,
+    level: str = "",
+    timeout: float = HTTP_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    base_url = str(inst.get("internal_url") or "").rstrip("/")
+    hdrs = build_controller_auth_headers(store, inst)
+    if not hdrs:
+        return {"ok": False, "status": 401, "error": "Инстанс не привязан доверенным ключом."}
+    qs_params: dict[str, str] = {"tail": str(max(1, min(1000, int(tail))))}
+    if str(level or "").strip():
+        qs_params["level"] = str(level).strip()
+    qs = urllib.parse.urlencode(qs_params)
+    status, data, _raw, err = http_json_request(
+        f"{base_url}/api/v1/logs?{qs}",
+        headers=hdrs,
+        timeout=timeout,
+    )
+    if status != 200 or not isinstance(data, dict) or not data.get("ok"):
+        err_code = str(data.get("error") or "") if isinstance(data, dict) else ""
+        detail = err_code or err or f"HTTP {status}"
+        if handle_controller_auth_error(store, inst, status, err_code):
+            return {
+                "ok": False,
+                "status": 401,
+                "revoked": True,
+                "error": f"Ключ контроллера отозван на инстансе ({detail}) — привяжите заново.",
+            }
+        return {"ok": False, "status": status or 502, "error": f"Не удалось получить журнал: {detail}"}
+    entries = data.get("entries") if isinstance(data.get("entries"), list) else []
+    return {"ok": True, "entries": entries, "count": len(entries)}
+
+
 def poll_instance(
     inst: dict[str, Any],
     *,
@@ -916,4 +986,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/poller.py | skip superadmin in discover/probe and propagate ha_error/ha_target
+# BUILD_END: bld-20270102T0918Z-8e4b2c1f | src/poller.py | add fetch_instance_rooms and fetch_instance_logs Ed25519 proxies

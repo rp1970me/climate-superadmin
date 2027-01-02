@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20261230T1345Z-e2e3f6a7 | tests/ui_e2e.py
+# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | tests/ui_e2e.py
 """Headless browser UI E2E smoke tests for Climate Superadmin."""
 
 from __future__ import annotations
@@ -125,6 +125,10 @@ def run_e2e() -> None:
                     allow_http_console_err = False
 
                     with page.expect_navigation(wait_until="networkidle"):
+                        page.locator(".inst-title a").first.click()
+                        page.wait_for_load_state("networkidle")
+                        expect(page.locator("#detailsInstSelect")).to_be_visible()
+                        expect(page.locator("#detailsRoomsAccordion .room-acc")).to_be_visible()
                         page.locator("nav a[href*='tab=hosts']").click()
                     page.locator("button:has-text('+ Добавить хост')").click()
                     page.locator("#haHostModal.open").wait_for(state="visible", timeout=3000)
@@ -163,4 +167,4 @@ def run_e2e() -> None:
 
 if __name__ == "__main__":
     run_e2e()
-# BUILD_END: bld-20261230T1345Z-e2e3f6a7 | tests/ui_e2e.py | wait for negative fetch responses and clear previous inlineFlashBanner
+# BUILD_END: bld-20270102T0918Z-8e4b2c1f | tests/ui_e2e.py | add details tab and rooms accordion E2E check

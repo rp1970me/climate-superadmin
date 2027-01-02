@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/runner.py
+# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | src/runner.py
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -15,6 +15,8 @@ from poller import (
     discover_host_instances,
     download_instance_logs,
     download_instance_telemetry,
+    fetch_instance_logs,
+    fetch_instance_rooms,
     netscan_ha_hosts,
     normalize_instance_url,
     pair_instance_controller,
@@ -237,8 +239,9 @@ def _handle_dashboard_get(store: SuperadminStore, q: dict[str, str], headers: di
     tab = str(q.get("tab") or "main").strip().lower()
     if tab == "system":
         tab = "settings"
-    if tab not in ("main", "hosts", "settings"):
+    if tab not in ("main", "details", "hosts", "settings"):
         tab = "main"
+    details_iid = str(q.get("instance_id") or "").strip()
     filter_ha_id = str(q.get("ha_id") or "").strip()
     filter_service_type = str(q.get("service_type") or "").strip().lower()
     if filter_service_type not in ("ac", "ventilation"):
@@ -256,6 +259,7 @@ def _handle_dashboard_get(store: SuperadminStore, q: dict[str, str], headers: di
         filter_ha_id=filter_ha_id,
         filter_service_type=filter_service_type,
         filter_auth=filter_auth,
+        details_instance_id=details_iid,
         host_address=_extract_host_badge(headers),
     )
     return _html_response(page)
@@ -688,6 +692,29 @@ _ACTION_HANDLERS: dict[str, Callable[[_ActionCtx], dict[str, Any] | None]] = {
 }
 
 
+def _handle_api_instance_rooms(store: SuperadminStore, iid: str) -> dict[str, Any]:
+    inst = store.get_instance(iid)
+    if not inst:
+        return _json_response({"ok": False, "error": f"Инстанс '{iid}' не найден."}, status_code=404)
+    res = fetch_instance_rooms(store, inst)
+    sc = 200 if res.get("ok") else int(res.get("status") or 502)
+    return _json_response(res, status_code=sc)
+
+
+def _handle_api_instance_logs(store: SuperadminStore, iid: str, q: dict[str, str]) -> dict[str, Any]:
+    inst = store.get_instance(iid)
+    if not inst:
+        return _json_response({"ok": False, "error": f"Инстанс '{iid}' не найден."}, status_code=404)
+    try:
+        tail_n = int(q.get("tail") or 100)
+    except (TypeError, ValueError):
+        tail_n = 100
+    lvl = str(q.get("level") or "").strip()
+    res = fetch_instance_logs(store, inst, tail=tail_n, level=lvl)
+    sc = 200 if res.get("ok") else int(res.get("status") or 502)
+    return _json_response(res, status_code=sc)
+
+
 def dispatch_http_request(
     store: SuperadminStore,
     method: str,
@@ -704,6 +731,16 @@ def dispatch_http_request(
         return _handle_health(store)
     if clean_path == "/api/v1/instances" and m == "GET":
         return _json_response({"ok": True, "instances": store.list_instances_with_snapshots()})
+    if clean_path.startswith("/api/v1/instances/") and clean_path.endswith("/rooms") and m == "GET":
+        parts = clean_path.split("/")
+        if len(parts) == 6 and parts[4]:
+            return _handle_api_instance_rooms(store, urllib.parse.unquote(parts[4]))
+        return _json_response({"ok": False, "error": "invalid_instance_id"}, status_code=400)
+    if clean_path.startswith("/api/v1/instances/") and clean_path.endswith("/logs") and m == "GET":
+        parts = clean_path.split("/")
+        if len(parts) == 6 and parts[4]:
+            return _handle_api_instance_logs(store, urllib.parse.unquote(parts[4]), q)
+        return _json_response({"ok": False, "error": "invalid_instance_id"}, status_code=400)
     if clean_path == "/api/v1/instances/probe" and m == "POST":
         return _handle_api_probe(store, body_text)
     if clean_path == "/api/v1/hosts/netscan" and m == "POST":
@@ -728,7 +765,7 @@ def dispatch_http_request(
         redir_tab = str(form.get("tab") or "main").strip().lower()
         if redir_tab == "system":
             redir_tab = "settings"
-        if redir_tab not in ("main", "hosts", "settings"):
+        if redir_tab not in ("main", "details", "hosts", "settings"):
             redir_tab = "main"
         ctx = _ActionCtx(store=store, form=form, redir_tab=redir_tab)
         handler = _ACTION_HANDLERS.get(act)
@@ -738,7 +775,10 @@ def dispatch_http_request(
                 return custom_resp
         else:
             ctx.msg, ctx.lvl = "Неизвестное действие.", "warn"
-        qs = urllib.parse.urlencode({"tab": ctx.redir_tab, "msg": ctx.msg, "lvl": ctx.lvl})
+        qs_dict = {"tab": ctx.redir_tab, "msg": ctx.msg, "lvl": ctx.lvl}
+        if ctx.redir_tab == "details" and str(form.get("instance_id") or "").strip():
+            qs_dict["instance_id"] = str(form.get("instance_id") or "").strip()
+        qs = urllib.parse.urlencode(qs_dict)
         return _redirect(f"/?{qs}")
 
     return _json_response({"ok": False, "error": "not_found"}, status_code=404)
@@ -843,4 +883,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/runner.py | include service_type=climate_superadmin in /health
+# BUILD_END: bld-20270102T0918Z-8e4b2c1f | src/runner.py | add /api/v1/instances/{id}/rooms and /logs proxy routes and details tab routing

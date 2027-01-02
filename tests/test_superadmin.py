@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | tests/test_superadmin.py
+# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1210,6 +1210,76 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertIn("downloadInstFile('logs'", bot_block)
 
 
+    def test_v0312_details_tab_proxies_and_open_icon(self) -> None:
+        self.store.upsert_instance(
+            instance_id="ic-det",
+            display_name="AC Details",
+            service_type="ac",
+            internal_url="http://smart-ic-det:8098",
+            external_url="http://ext-ic-det:8098",
+            enabled=True,
+            trusted_kid="kid-det",
+            instance_uuid="uuid-det-1",
+            host_id="host-det-1",
+        )
+        self.store.upsert_instance(
+            instance_id="pr-unp",
+            display_name="Prana Unpaired",
+            service_type="ventilation",
+            internal_url="http://prana-unp:8099",
+            enabled=True,
+        )
+
+        # 1. Main list: name links to details tab, top action has Open icon -> handoff
+        r_main = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "main"})
+        self.assertEqual(r_main["statusCode"], 200)
+        self.assertIn('/?tab=details&amp;instance_id=ic-det', r_main["body"])
+        self.assertIn('/handoff?instance_id=ic-det', r_main["body"])
+        self.assertIn('title="Открыть интерфейс"', r_main["body"])
+
+        # 2. Details tab: paired & unpaired rendering
+        r_det = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "details", "instance_id": "ic-det"})
+        self.assertEqual(r_det["statusCode"], 200)
+        self.assertIn('id="detailsInstSelect"', r_det["body"])
+        self.assertIn("Авторизован (kid-det)", r_det["body"])
+        self.assertIn("loadDetailsData", r_det["body"])
+
+        r_unp = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "details", "instance_id": "pr-unp"})
+        self.assertEqual(r_unp["statusCode"], 200)
+        self.assertIn("Инстанс не привязан доверенным ключом", r_unp["body"])
+
+        # 3. Proxy /api/v1/instances/{id}/rooms and /logs (200 OK, 404, 401 revoke)
+        r_404 = runner.dispatch_http_request(self.store, "GET", "/api/v1/instances/missing/rooms")
+        self.assertEqual(r_404["statusCode"], 404)
+
+        r_unp_api = runner.dispatch_http_request(self.store, "GET", "/api/v1/instances/pr-unp/rooms")
+        self.assertEqual(r_unp_api["statusCode"], 401)
+
+        def _fake_http(url, method="GET", body_text="", headers=None, timeout=5.0):
+            if url.endswith("/api/v1/rooms"):
+                return 200, {"ok": True, "rooms": [{"device_id": "ac1", "device_name": "Спальня", "room_alias": "bed"}], "rooms_catalog": [{"room_alias": "bed", "room_name": "Спальня"}], "room_sensors": []}, "", ""
+            if "/api/v1/logs" in url:
+                return 200, {"ok": True, "entries": [{"ts": "2027-01-02T09:00:00Z", "level": "warn", "event": "test_warn"}]}, "", ""
+            return 404, None, "", "not_found"
+
+        with unittest.mock.patch("poller.http_json_request", side_effect=_fake_http):
+            r_rooms = runner.dispatch_http_request(self.store, "GET", "/api/v1/instances/ic-det/rooms")
+            self.assertEqual(r_rooms["statusCode"], 200)
+            d_rooms = json.loads(r_rooms["body"])
+            self.assertEqual(d_rooms["rooms_catalog"][0]["room_name"], "Спальня")
+
+            r_logs = runner.dispatch_http_request(self.store, "GET", "/api/v1/instances/ic-det/logs", query_params={"level": "warn", "tail": "10"})
+            self.assertEqual(r_logs["statusCode"], 200)
+            d_logs = json.loads(r_logs["body"])
+            self.assertEqual(d_logs["entries"][0]["event"], "test_warn")
+
+        # 401 clears trust
+        with unittest.mock.patch("poller.http_json_request", return_value=(401, {"ok": False, "error": "unknown_kid"}, "", "")):
+            r_rev = runner.dispatch_http_request(self.store, "GET", "/api/v1/instances/ic-det/rooms")
+            self.assertEqual(r_rev["statusCode"], 401)
+            self.assertTrue(json.loads(r_rev["body"])["revoked"])
+            self.assertEqual(self.store.get_instance("ic-det")["trusted_kid"], "")
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20270101T1140Z-3a7c9e2f | tests/test_superadmin.py | add v0.3.11 tests for ha_error badge, 2-row actions, and superadmin discover filter
+# BUILD_END: bld-20270102T0918Z-8e4b2c1f | tests/test_superadmin.py | add test_v0312_details_tab_proxies_and_open_icon

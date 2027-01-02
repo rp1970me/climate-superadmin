@@ -1,20 +1,17 @@
 {
-  "build_id": "bld-20261230T1345Z-e2e3f6a7",
-  "version": "0.3.10",
+  "build_id": "bld-20270102T0918Z-8e4b2c1f",
+  "version": "0.3.12",
+  "branch": "local",
+  "commit_message": "build(bld-20270102T0918Z-8e4b2c1f): add details tab, rooms/logs Ed25519 proxies, and open UI icon (v0.3.12)",
   "files": [
     "src/config.py",
-    "src/storage.py",
     "src/poller.py",
     "src/runner.py",
     "src/ui_assets.py",
     "src/web_ui.py",
     "tests/test_superadmin.py",
     "tests/ui_e2e.py",
-    ".github/workflows/deploy.yml",
-    ".github/workflows/e2e.yml",
     "build_manifest.json"
   ],
-  "commit_message": "bld-20261230T1345Z-e2e3f6a7: await negative fetch responses in superadmin E2E (v0.3.10)",
-  "branch": "local",
   "post_deploy": ""
 }

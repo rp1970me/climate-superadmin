@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270101T1140Z-3a7c9e2f | src/web_ui.py
+# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -20,6 +20,7 @@ _ICON_POLL = (
     'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     '<path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v3h-3"/></svg>'
 )
+_ICON_OPEN = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M9.5 2a.75.75 0 0 0 0 1.5h2.19L6.97 8.22a.75.75 0 1 0 1.06 1.06l4.72-4.72V6.75a.75.75 0 0 0 1.5 0V2.75A.75.75 0 0 0 13.5 2h-4ZM3.75 3.5A1.75 1.75 0 0 0 2 5.25v7A1.75 1.75 0 0 0 3.75 14h7a1.75 1.75 0 0 0 1.75-1.75V9a.75.75 0 0 0-1.5 0v3.25a.25.25 0 0 1-.25.25h-7a.25.25 0 0 1-.25-.25v-7a.25.25 0 0 1 .25-.25H7a.75.75 0 0 0 0-1.5H3.75Z"/></svg>'
 _ICON_EDIT = (
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
     'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
@@ -242,8 +243,9 @@ def _render_instance_row(inst: dict[str, Any], ha_hosts_by_id: dict[str, dict[st
             f'onclick="{pair_onclick}" title="Не авторизован — нажмите для привязки" aria-label="Не авторизован">{_ICON_KEY_OFF}</button>'
         )
     handoff_attr = f' data-instance-id="{html.escape(iid, quote=True)}" onclick="return openInstanceHandoff(this, event);"' if trusted_kid else ""
+    details_href = f"/?tab=details&instance_id={urllib.parse.quote(iid)}"
     name_cell = (
-        f'<div class="inst-title"><a href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener"{handoff_attr}>{html.escape(eff_name)}</a>{pair_badge}</div>'
+        f'<div class="inst-title"><a href="{html.escape(details_href, quote=True)}">{html.escape(eff_name)}</a>{pair_badge}</div>'
         f'<div class="sub-meta">{" · ".join(meta_parts)}</div>'
         f'<div class="sub-meta" style="opacity:0.75;">{html.escape(int_url)}</div>'
     )
@@ -262,6 +264,7 @@ def _render_instance_row(inst: dict[str, Any], ha_hosts_by_id: dict[str, dict[st
     actions_cell = (
         f'<div class="row-actions-stack">'
         f'<div class="row-actions row-actions-top">'
+        f'<a class="btn sm icon-btn" href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener"{handoff_attr} title="Открыть интерфейс" aria-label="Открыть интерфейс">{_ICON_OPEN}</a>'
         f'<button type="button" class="btn sm icon-btn" onclick="openInstModal(this)" data-inst="{html.escape(edit_payload, quote=True)}" title="Редактировать" aria-label="Редактировать">{_ICON_EDIT}</button>'
         f'<form method="post" action="/action" style="margin:0;" onsubmit="return confirm({html.escape(del_confirm, quote=True)});">'
         f'<input type="hidden" name="action" value="delete_instance">'
@@ -807,6 +810,138 @@ def _render_modals(ha_host_opts: str, probe_ports_str: str, active_cidrs_str: st
 """
 
 
+
+def _render_details_tab(
+    sorted_instances: list[dict[str, Any]],
+    ha_hosts_by_id: dict[str, dict[str, Any]],
+    selected_instance_id: str,
+) -> str:
+    if not sorted_instances:
+        return """
+        <div class="card">
+          <div class="card-head"><h3>Подробно об инстансе</h3></div>
+          <div class="sub-meta" style="padding:16px 0;">Инстансы пока не добавлены.</div>
+        </div>
+        """
+
+    sel_inst = next((i for i in sorted_instances if str(i.get("instance_id") or "") == selected_instance_id), None)
+    if sel_inst is None:
+        sel_inst = sorted_instances[0]
+    iid = str(sel_inst.get("instance_id") or "")
+    eff_name = str(sel_inst.get("effective_name") or iid).strip()
+    trusted_kid = str(sel_inst.get("trusted_kid") or "").strip()
+    eff_type = str(sel_inst.get("effective_type") or "ac")
+    online = bool(sel_inst.get("online"))
+    int_url = str(sel_inst.get("internal_url") or "")
+    ext_url = str(sel_inst.get("external_url") or int_url)
+    open_href = f"/handoff?instance_id={urllib.parse.quote(iid)}" if trusted_kid else ext_url
+    handoff_attr = f' data-instance-id="{html.escape(iid, quote=True)}" onclick="return openInstanceHandoff(this, event);"' if trusted_kid else ""
+    pair_onclick = f"openPairModal({html.escape(json.dumps(iid, ensure_ascii=False), quote=True)}, {html.escape(json.dumps(eff_name, ensure_ascii=False), quote=True)})"
+
+    sel_opts = "".join(
+        f'<option value="{html.escape(str(i["instance_id"]), quote=True)}" {"selected" if str(i["instance_id"]) == iid else ""}>'
+        f'{html.escape(str(i.get("effective_name") or i["instance_id"]))} ({html.escape(str(i["instance_id"]))})'
+        f"</option>"
+        for i in sorted_instances
+    )
+
+    inst_ha_id = str(sel_inst.get("ha_id") or "").strip()
+    ha_obj = ha_hosts_by_id.get(inst_ha_id) if inst_ha_id else None
+    ha_label = str((ha_obj or {}).get("name") or inst_ha_id or "Без хоста")
+    ver = str(sel_inst.get("version") or "—")
+    uuid_s = str(sel_inst.get("instance_uuid") or "—")
+    host_id_s = str(sel_inst.get("host_id") or "—")
+    up_s = _fmt_uptime(sel_inst.get("uptime_sec")) if online else "—"
+    polled_s = _fmt_ts(sel_inst.get("polled_at")) or "—"
+    bind_badge = (
+        f'<span class="badge on">Авторизован ({html.escape(trusted_kid)})</span>'
+        if trusted_kid
+        else '<span class="badge neutral">Не авторизован</span>'
+    )
+    pair_btn_label = "Перепривязать" if trusted_kid else "Привязать"
+
+    iid_js = html.escape(json.dumps(iid, ensure_ascii=False), quote=True)
+    stype_js = html.escape(json.dumps(eff_type, ensure_ascii=False), quote=True)
+    disabled_attr = "" if trusted_kid else " disabled"
+
+    unpaired_banner = (
+        ""
+        if trusted_kid
+        else (
+            '<div class="alert warn" style="margin-top:12px;">'
+            'Инстанс не привязан доверенным ключом — загрузка телеметрии, журнала и комнат недоступна. '
+            f'<button type="button" class="btn sm primary" style="margin-left:8px;" onclick="{pair_onclick}">Привязать</button>'
+            "</div>"
+        )
+    )
+
+    acc_init = (
+        '<div id="detailsRoomsAccordion"><div class="sub-meta">Загрузка комнат и устройств...</div></div>'
+        if trusted_kid
+        else '<div id="detailsRoomsAccordion"><div class="sub-meta">Доступно после привязки инстанса доверенным ключом.</div></div>'
+    )
+    logs_init = (
+        '<div id="detailsLogsBox"><div class="sub-meta">Загрузка журнала...</div></div>'
+        if trusted_kid
+        else '<div id="detailsLogsBox"><div class="sub-meta">Доступно после привязки инстанса доверенным ключом.</div></div>'
+    )
+    auto_load_script = (
+        f"<script>document.addEventListener('DOMContentLoaded', function() {{ loadDetailsData({iid_js}, {stype_js}); }});</script>"
+        if trusted_kid
+        else ""
+    )
+
+    return f"""
+    <div class="card">
+      <div class="card-head">
+        <div class="inline-row">
+          <h3 style="margin-right:6px;">Инстанс:</h3>
+          <select id="detailsInstSelect" onchange="onDetailsInstanceChange(this)">{sel_opts}</select>
+        </div>
+        <div class="inline-row">
+          <a class="btn sm" href="{html.escape(open_href, quote=True)}" target="_blank" rel="noopener"{handoff_attr}>{_ICON_OPEN} Открыть интерфейс</a>
+          <button type="button" class="btn sm" onclick="{pair_onclick}">{pair_btn_label}</button>
+        </div>
+      </div>
+
+      <div class="details-grid">
+        <div class="details-kv"><span class="details-k">Название / ID</span><span class="details-v">{html.escape(eff_name)} (<code>{html.escape(iid)}</code>)</span></div>
+        <div class="details-kv"><span class="details-k">Тип / Режим</span><span class="details-v">{_type_badge(eff_type, str(sel_inst.get('appliance_type') or ''))} {_mode_badge(sel_inst.get('sandbox'), online)}</span></div>
+        <div class="details-kv"><span class="details-k">Привязка Ed25519</span><span class="details-v">{bind_badge}</span></div>
+        <div class="details-kv"><span class="details-k">Версия / Аптайм</span><span class="details-v">{html.escape(ver)} · {html.escape(up_s)}</span></div>
+        <div class="details-kv"><span class="details-k">Хост HA</span><span class="details-v">{html.escape(ha_label)}</span></div>
+        <div class="details-kv"><span class="details-k">Статус HA / Здоровье</span><span class="details-v">{_ha_badge(sel_inst.get('ha_ok'), online, str(sel_inst.get('ha_error') or ''), str(sel_inst.get('ha_target') or ''))} {_health_badge(sel_inst.get('health_state'), str(sel_inst.get('health_reason') or ''))}</span></div>
+        <div class="details-kv"><span class="details-k">Internal URL</span><span class="details-v mono">{html.escape(int_url)}</span></div>
+        <div class="details-kv"><span class="details-k">UUID / Host ID</span><span class="details-v mono">{html.escape(uuid_s)} / {html.escape(host_id_s)}</span></div>
+        <div class="details-kv"><span class="details-k">Последний опрос</span><span class="details-v mono">{html.escape(polled_s)}</span></div>
+      </div>
+
+      <div class="inline-row" style="margin-top:14px;padding-top:12px;border-top:1px solid #eaeef2;">
+        <button type="button" class="btn sm"{disabled_attr} onclick="downloadInstFile('telemetry', {iid_js})">{_ICON_TELEMETRY} Загрузить телеметрию</button>
+        <button type="button" class="btn sm"{disabled_attr} onclick="downloadInstFile('logs', {iid_js})">{_ICON_LOGS} Загрузить журнал</button>
+        <form method="post" action="/action" style="margin:0;">
+          <input type="hidden" name="action" value="poll_one">
+          <input type="hidden" name="tab" value="details">
+          <input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">
+          <button type="submit" class="btn sm">{_ICON_POLL} Проверить health</button>
+        </form>
+        <button type="button" class="btn sm primary"{disabled_attr} onclick="loadDetailsData({iid_js}, {stype_js})">Обновить</button>
+      </div>
+      {unpaired_banner}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Комнаты и пары</h3></div>
+      {acc_init}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Последние предупреждения и ошибки</h3></div>
+      {logs_init}
+    </div>
+    {auto_load_script}
+    """
+
 def _render_page_shell(
     *,
     active_tab: str,
@@ -835,6 +970,7 @@ def _render_page_shell(
         <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span>{host_badge}</div>
         <nav class="inline-row" style="gap:6px;">
           <a class="btn sm {"primary" if active_tab == "main" else ""}" href="/?tab=main">Инстансы</a>
+          <a class="btn sm {"primary" if active_tab == "details" else ""}" href="/?tab=details">Подробно</a>
           <a class="btn sm {"primary" if active_tab == "hosts" else ""}" href="/?tab=hosts">Хосты</a>
           <a class="btn sm {"primary" if active_tab in ("settings", "system") else ""}" href="/?tab=settings">Настройки</a>
         </nav>
@@ -879,6 +1015,7 @@ def render_dashboard_page(
     filter_ha_id: str = "",
     filter_service_type: str = "",
     filter_auth: str = "",
+    details_instance_id: str = "",
     host_address: str = "",
 ) -> str:
     instances = store.list_instances_with_snapshots()
@@ -912,6 +1049,8 @@ def render_dashboard_page(
 
     if active_tab in ("settings", "system"):
         tab_body_html = _render_settings_tab(probe_ports_str, active_key, cidrs)
+    elif active_tab == "details":
+        tab_body_html = _render_details_tab(sorted_instances, ha_hosts_by_id, details_instance_id)
     elif active_tab == "hosts":
         tab_body_html = _render_hosts_tab(ha_hosts, inst_count_by_ha)
     else:
@@ -956,4 +1095,4 @@ def render_dashboard_page(
         modals_html=_render_modals(ha_host_opts, probe_ports_str, active_cidrs_str),
         script_js=render_dashboard_script(init_edit_json, discover_ha_json),
     )
-# BUILD_END: bld-20270101T1140Z-3a7c9e2f | src/web_ui.py | two-row instance actions and ha_error display under HA badge
+# BUILD_END: bld-20270102T0918Z-8e4b2c1f | src/web_ui.py | add details tab, move open UI icon to row actions, link name to details
