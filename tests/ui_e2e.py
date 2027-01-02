@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T1026Z-6f1c3a9e | tests/ui_e2e.py
+# FILE_BUILD: bld-20270102T1042Z-4e7a1c9d | tests/ui_e2e.py
 """Headless browser UI E2E smoke tests for Climate Superadmin."""
 
 from __future__ import annotations
@@ -190,11 +190,11 @@ def run_e2e() -> None:
                     expect(page.locator("#detailsRoomsAccordion .room-acc")).to_be_visible()
                     # Room collapsed by default and shows aggregated warning badge
                     assert page.locator("#detailsRoomsAccordion .room-acc[open]").count() == 0
-                    expect(page.locator("#detailsRoomsAccordion .room-acc summary .badge.warn")).to_be_visible()
+                    expect(page.locator("#detailsRoomsAccordion .room-acc > summary .badge.warn")).to_be_visible()
                     # Click room -> expand pair level; click pair log badge -> popover opens even with collapsed pair
                     page.locator("#detailsRoomsAccordion .room-acc > summary").first.click()
                     expect(page.locator("#detailsRoomsAccordion .pair-acc")).to_be_visible()
-                    page.locator("#detailsRoomsAccordion .pair-acc button.badge.warn").first.click()
+                    page.locator("#detailsRoomsAccordion .pair-acc > summary button.badge.warn").first.click()
                     expect(page.locator("#detailsRoomsAccordion .pair-log-pop.open")).to_be_visible()
                     # Click pair -> expand components level
                     page.locator("#detailsRoomsAccordion .pair-acc > summary").first.click()
@@ -250,4 +250,4 @@ def run_e2e() -> None:
 
 if __name__ == "__main__":
     run_e2e()
-# BUILD_END: bld-20270102T1026Z-6f1c3a9e | tests/ui_e2e.py | update log date range selector in E2E
+# BUILD_END: bld-20270102T1042Z-4e7a1c9d | tests/ui_e2e.py | fix strict mode room summary badge locator

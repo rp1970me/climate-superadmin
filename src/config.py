@@ -1,9 +1,9 @@
-# FILE_BUILD: bld-20270102T1035Z-7b9d2e4a | src/config.py
+# FILE_BUILD: bld-20270102T1042Z-4e7a1c9d | src/config.py
 import os
 from datetime import timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-APP_VERSION = "0.3.16"
+APP_VERSION = "0.3.17"
 DEBUG_MODE = os.environ.get("DEBUG", "false").strip().lower() in ("true", "1", "yes", "on")
 
 SUPERADMIN_HOST = os.environ.get("SUPERADMIN_HOST", "0.0.0.0").strip() or "0.0.0.0"
@@ -26,4 +26,4 @@ def resolve_timezone(tz_name: str = "") -> tzinfo:
 
 
 TZ = resolve_timezone(TZ_NAME)
-# BUILD_END: bld-20270102T1035Z-7b9d2e4a | src/config.py | bump APP_VERSION to 0.3.16
+# BUILD_END: bld-20270102T1042Z-4e7a1c9d | src/config.py | bump APP_VERSION to 0.3.17
