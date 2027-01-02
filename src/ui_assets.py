@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | src/ui_assets.py
+# FILE_BUILD: bld-20270102T1026Z-6f1c3a9e | src/ui_assets.py
 DASHBOARD_CSS = r"""  :root {
     --bg: #f4f6f8;
     --card: #ffffff;
@@ -105,8 +105,9 @@ DASHBOARD_CSS = r"""  :root {
   .pair-log-pop.err { border-left-color: #cf222e; background: #fff5f5; }
   .pair-log-pop.open { display: block; }
   .sensor-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 2px; border-top: 1px solid #f0f2f5; font-size: 12.5px; }
-  .log-warn-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
-  .log-warn-row { font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid #eaeef2; background: #fafbfc; }
+  .log-warn-list { display: flex; flex-direction: column; max-height: 300px; overflow-y: auto; }
+  .log-warn-row { font-size: 12px; padding: 6px 2px; border-top: 1px solid #f0f2f5; }
+  .log-warn-row:first-child { border-top: 0; }
   @media (max-width: 820px) {
     table, thead, tbody, th, td, tr { display: block; }
     thead { display: none; }
@@ -206,7 +207,8 @@ _DASHBOARD_JS_TMPL = r"""
 
     function _renderPairBadges(p, isVent) {
       var badges = [];
-      var isOn = !!(p.assumed_is_on != null ? p.assumed_is_on : p.is_on);
+      var st = (p.state && typeof p.state === 'object') ? p.state : {};
+      var isOn = p.assumed_is_on != null ? !!p.assumed_is_on : (st.is_on != null ? !!st.is_on : !!p.is_on);
       badges.push(isOn ? '<span class="badge on">ВКЛ</span>' : '<span class="badge neutral">ВЫКЛ</span>');
       var rule = p.rule || {};
       if (isVent) {
@@ -218,7 +220,14 @@ _DASHBOARD_JS_TMPL = r"""
       }
       var vac = !!p.vacation_mode;
       badges.push(vac ? '<span class="badge warn">Отпуск: ВКЛ</span>' : '<span class="badge muted">Отпуск</span>');
-      if (!isVent) {
+      if (isVent) {
+        if (p.mini_heater != null ? !!p.mini_heater : !!st.mini_heater) {
+          badges.push('<span class="badge warn">Догрев</span>');
+        }
+        if (p.defrost != null ? !!p.defrost : !!st.defrost) {
+          badges.push('<span class="badge info">Разморозка</span>');
+        }
+      } else {
         var cs = String(p.cal_season || '').toLowerCase();
         if (cs === 'winter') badges.push('<span class="badge on">Сезон: Зима</span>');
         else if (cs === 'summer') badges.push('<span class="badge on">Сезон: Лето</span>');
@@ -257,8 +266,12 @@ _DASHBOARD_JS_TMPL = r"""
         var sup = c.supply_fan || em.supply_fan || '';
         var ext = c.extract_fan || em.extract_fan || '';
         var co2 = c.co2_sensor || em.co2_sensor || '';
+        var tS = c.temperature_sensor || em.temperature_sensor || '';
+        var hS = c.humidity_sensor || em.humidity_sensor || '';
         lines.push('<div><b>Приток:</b> ' + (sup ? '<code>' + escHtml(sup) + '</code>' : '—') + ' · <b>Вытяжка:</b> ' + (ext ? '<code>' + escHtml(ext) + '</code>' : '—') + '</div>');
-        lines.push('<div><b>Датчик CO₂:</b> ' + (co2 ? '<code>' + escHtml(co2) + '</code>' : '—') + '</div>');
+        lines.push('<div><b>Датчик CO₂:</b> ' + (co2 ? '<code>' + escHtml(co2) + '</code>' : '—') +
+          (tS ? (' · <b>Датчик T:</b> <code>' + escHtml(tS) + '</code>') : '') +
+          (hS ? (' · <b>Влажность:</b> <code>' + escHtml(hS) + '</code>') : '') + '</div>');
         var optSw = [];
         if (c.heater_switch || em.heater_switch) optSw.push('догрев: <code>' + escHtml(c.heater_switch || em.heater_switch) + '</code>');
         if (c.winter_switch || em.winter_switch) optSw.push('зима: <code>' + escHtml(c.winter_switch || em.winter_switch) + '</code>');
@@ -347,7 +360,9 @@ _DASHBOARD_JS_TMPL = r"""
         var bodyParts = [];
         grp.pairs.forEach(function(p) {
           pairCounter += 1;
-          var isVent = (serviceType === 'ventilation' || p.co2_ppm != null || p.speed != null);
+          var stObj = (p.state && typeof p.state === 'object') ? p.state : {};
+          var lsObj = (p.last_sensor && typeof p.last_sensor === 'object') ? p.last_sensor : {};
+          var isVent = (serviceType === 'ventilation' || p.co2_ppm != null || p.speed != null || p.state != null || p.last_sensor != null);
           var pname = p.device_name || p.name || p.device_id || p.id || '—';
           var badges = _renderPairBadges(p, isVent);
           var logUi = _renderPairLogBadgeAndPop(p, pairCounter);
@@ -355,9 +370,14 @@ _DASHBOARD_JS_TMPL = r"""
 
           var metrics = [];
           if (isVent) {
-            if (p.co2_ppm != null) metrics.push('CO₂: <b>' + Math.round(Number(p.co2_ppm)) + ' ppm</b>');
-            if (p.temperature != null) metrics.push('T: ' + Number(p.temperature).toFixed(1) + ' °C');
-            if (p.speed) metrics.push('Скорость: <code>' + escHtml(p.speed) + '</code>');
+            var co2Val = (p.co2_ppm != null) ? p.co2_ppm : lsObj.co2_ppm;
+            var tVal = (p.temperature != null) ? p.temperature : lsObj.temperature;
+            var hVal = (p.humidity != null) ? p.humidity : lsObj.humidity;
+            var spVal = p.speed || stObj.speed || '';
+            if (co2Val != null) metrics.push('CO₂: <b>' + Math.round(Number(co2Val)) + ' ppm</b>');
+            if (tVal != null) metrics.push('T: <b>' + Number(tVal).toFixed(1) + ' °C</b>');
+            if (hVal != null) metrics.push('Вл.: ' + Math.round(Number(hVal)) + '%');
+            if (spVal) metrics.push('Скорость: <code>' + escHtml(spVal) + '</code>');
             var lh = p.lookahead_state || {};
             if (lh.last_target_speed) metrics.push('Цель: <code>' + escHtml(lh.last_target_speed) + '</code>');
           } else {
@@ -402,7 +422,7 @@ _DASHBOARD_JS_TMPL = r"""
           bodyParts.push('<div class="sub-meta">В этой комнате нет привязанных пар и датчиков.</div>');
         }
 
-        var roomIco = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--primary);flex:0 0 auto;" aria-hidden="true"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5z"></path><polyline points="9 21 9 13 15 13 15 21"></polyline></svg>';
+        var roomIco = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" style="flex:0 0 auto;" aria-hidden="true"><polygon points="12,3 3,7.5 3,16.5 12,12" fill="#e6f2ff"/><polygon points="12,3 21,7.5 21,16.5 12,12" fill="#ffffff"/><polygon points="12,12 21,16.5 12,21 3,16.5" fill="#bfe0ff"/><polygon points="5.2,9.2 9.2,7.2 9.2,11.2 5.2,13.2" fill="#99ccff" stroke="#1f6feb" stroke-width="1.2" stroke-linejoin="round"/><polygon points="14.5,8.2 18.8,10.3 18.8,15.4 14.5,13.3" fill="#99ccff" stroke="#1f6feb" stroke-width="1.2" stroke-linejoin="round"/><polygon points="12,3 21,7.5 21,16.5 12,21 3,16.5 3,7.5" stroke="#1f6feb" stroke-width="1.6" stroke-linejoin="round"/></svg>';
         return '<details class="room-acc">' +
           '<summary><span class="room-title-wrap">&#9656; ' + roomIco + '<span>' + escHtml(rname) + dimStr + '</span></span>' + cntBadges + '</summary>' +
           '<div class="room-acc-body">' + bodyParts.join('') + '</div>' +
@@ -441,16 +461,20 @@ _DASHBOARD_JS_TMPL = r"""
     function renderFilteredDetailsLogs() {
       var logsBox = document.getElementById('detailsLogsBox');
       if (!logsBox) return;
-      var dateEl = document.getElementById('fLogDate');
+      var fromEl = document.getElementById('fLogDateFrom');
+      var toEl = document.getElementById('fLogDateTo');
       var sevEl = document.getElementById('fLogSeverity');
       var scopeEl = document.getElementById('fLogScope');
-      var dateVal = dateEl ? String(dateEl.value || '').trim() : '';
+      var fromVal = fromEl ? String(fromEl.value || '').trim() : '';
+      var toVal = toEl ? String(toEl.value || '').trim() : '';
       var sevVal = sevEl ? String(sevEl.value || 'warning').trim() : 'warning';
       var scopeVal = scopeEl ? String(scopeEl.value || 'system').trim() : 'system';
 
       var filtered = _detailsLogsEntries.filter(function(e) {
         if (!e || typeof e !== 'object') return false;
-        if (dateVal && _entryLocalDateIso(e.ts) !== dateVal) return false;
+        var dStr = _entryLocalDateIso(e.ts);
+        if (fromVal && dStr && dStr < fromVal) return false;
+        if (toVal && dStr && dStr > toVal) return false;
         var lvl = String(e.level || 'info').toLowerCase();
         var isErr = (lvl === 'error' || lvl === 'err' || lvl === 'critical' || lvl === 'fatal');
         var isWarn = (lvl === 'warn' || lvl === 'warning');
@@ -486,15 +510,18 @@ _DASHBOARD_JS_TMPL = r"""
       if (!targetIid || !window.fetch) return Promise.resolve();
       _detailsLogsIid = targetIid;
       if (logsBox) logsBox.innerHTML = '<div class="sub-meta">Загрузка журнала...</div>';
-      var dateEl = document.getElementById('fLogDate');
-      if (dateEl && !dateEl.value) dateEl.value = _localDateIso(new Date());
+      var todayStr = _localDateIso(new Date());
+      var fromEl = document.getElementById('fLogDateFrom');
+      var toEl = document.getElementById('fLogDateTo');
+      if (fromEl && !fromEl.value) fromEl.value = todayStr;
+      if (toEl && !toEl.value) toEl.value = todayStr;
       var sevEl = document.getElementById('fLogSeverity');
       var sevVal = sevEl ? String(sevEl.value || 'warning').trim() : 'warning';
-      var qs = ['tail=300'];
+      var qs = ['tail=500'];
       if (sevVal === 'error') qs.push('level=error');
       else if (sevVal === 'warning') qs.push('level=warn,error');
-      if (dateEl && dateEl.value) {
-        var dParts = dateEl.value.split('-');
+      if (fromEl && fromEl.value) {
+        var dParts = fromEl.value.split('-');
         if (dParts.length === 3) {
           var prevD = new Date(Date.UTC(Number(dParts[0]), Number(dParts[1]) - 1, Number(dParts[2]) - 1));
           qs.push('since=' + encodeURIComponent(prevD.toISOString().slice(0, 10) + 'T00:00:00Z'));
@@ -519,13 +546,32 @@ _DASHBOARD_JS_TMPL = r"""
       var acc = document.getElementById('detailsRoomsAccordion');
       if (!iid || !window.fetch) return;
       _detailsLogsIid = iid;
-      var dateEl = document.getElementById('fLogDate');
-      if (dateEl && !dateEl.value) dateEl.value = _localDateIso(new Date());
+      var todayStr = _localDateIso(new Date());
+      var fromEl = document.getElementById('fLogDateFrom');
+      var toEl = document.getElementById('fLogDateTo');
+      if (fromEl && !fromEl.value) fromEl.value = todayStr;
+      if (toEl && !toEl.value) toEl.value = todayStr;
       if (acc) acc.innerHTML = '<div class="sub-meta">Загрузка комнат и устройств...</div>';
 
       var roomsPromise = fetch('/api/v1/instances/' + encodeURIComponent(iid) + '/rooms')
         .then(function(rResp) {
           return rResp.json().then(function(rData) {
+            var wKv = document.getElementById('detailsWeatherKv');
+            var wValEl = document.getElementById('detailsWeatherVal');
+            if (wKv && wValEl) {
+              var wObj = (rData && rData.weather && typeof rData.weather === 'object') ? rData.weather : null;
+              if (rResp.ok && wObj && wObj.source && wObj.source !== 'none') {
+                var wParts = [];
+                if (wObj.outdoor_temp_c != null) wParts.push('<b>' + Number(wObj.outdoor_temp_c).toFixed(1) + ' °C</b>');
+                if (wObj.weather_state) wParts.push(escHtml(wObj.weather_state));
+                wParts.push('<span class="sub-meta">(' + escHtml(wObj.entity_id || wObj.source) + ')</span>');
+                if (wObj.safety_blocked) wParts.push('<span class="badge err">Блок компрессора</span>');
+                wValEl.innerHTML = wParts.join(' ');
+                wKv.style.display = '';
+              } else {
+                wKv.style.display = 'none';
+              }
+            }
             if (!acc) return;
             if (rResp.ok && rData && rData.ok) {
               acc.innerHTML = _renderRoomsAccordionHtml(rData, serviceType);
@@ -1280,4 +1326,4 @@ def render_dashboard_script(init_edit_json: str, discover_ha_id_json: str, init_
         .replace("__DISCOVER_HA_ID_JSON__", discover_ha_id_json)
         .replace("__INIT_DETAILS_JSON__", init_details_json)
     )
-# BUILD_END: bld-20270102T1000Z-4c8e2a1f | src/ui_assets.py | room title icon/badge, pair log popover outside details, log filters JS
+# BUILD_END: bld-20270102T1026Z-6f1c3a9e | src/ui_assets.py | fix prana nested state/last_sensor rendering, weather display, room isometric icon, and log date range

@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | tests/test_superadmin.py
+# FILE_BUILD: bld-20270102T1026Z-6f1c3a9e | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1343,7 +1343,7 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertTrue(idx_h < idx_m < idx_d < idx_s)
 
         # Log filters present with expected defaults
-        self.assertIn('id="fLogDate"', body)
+        self.assertIn('id="fLogDateFrom"', body)
         self.assertIn('id="fLogSeverity"', body)
         self.assertIn('id="fLogScope"', body)
         self.assertIn('<option value="warning" selected>', body)
@@ -1369,6 +1369,26 @@ class ClimateSuperadminTests(unittest.TestCase):
             self.assertTrue(any("since=2027-01-01T00%3A00%3A00Z" in u for u in seen_urls))
 
 
+    def test_v0315_prana_nested_state_weather_date_range_and_room_icon(self) -> None:
+        self.store.upsert_instance(
+            instance_id="pr-det",
+            display_name="Prana",
+            service_type="ventilation",
+            internal_url="http://ha-d1:8099",
+            trusted_kid="kid-pr15",
+        )
+        r_det = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "details", "instance_id": "pr-det"})
+        self.assertEqual(r_det["statusCode"], 200)
+        body = r_det["body"]
+        self.assertIn("detailsWeatherKv", body)
+        self.assertIn("fLogDateFrom", body)
+        self.assertIn("fLogDateTo", body)
+        self.assertIn("p.last_sensor", body)
+        self.assertIn("p.state", body)
+        self.assertIn("border-top: 1px solid #f0f2f5", body)
+        self.assertIn('polygon points="12,3 3,7.5 3,16.5 12,12"', body)
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20270102T1000Z-4c8e2a1f | tests/test_superadmin.py | test v0.3.14 tab order, room badges, popover, and log filters
+# BUILD_END: bld-20270102T1026Z-6f1c3a9e | tests/test_superadmin.py | test v0.3.15 prana nested state, weather display, date range, and room icon

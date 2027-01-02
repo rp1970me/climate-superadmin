@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | src/web_ui.py
+# FILE_BUILD: bld-20270102T1026Z-6f1c3a9e | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -921,6 +921,7 @@ def _render_details_tab(
         <div class="details-kv"><span class="details-k">Статус HA / Здоровье</span><span class="details-v">{_ha_badge(sel_inst.get('ha_ok'), online, str(sel_inst.get('ha_error') or ''), str(sel_inst.get('ha_target') or ''))} {_health_badge(sel_inst.get('health_state'), str(sel_inst.get('health_reason') or ''))}</span></div>
         <div class="details-kv"><span class="details-k">Internal URL</span><span class="details-v mono">{html.escape(int_url)}</span></div>
         <div class="details-kv"><span class="details-k">Последний опрос</span><span class="details-v mono">{html.escape(polled_s)}</span></div>
+        <div class="details-kv" id="detailsWeatherKv" style="display:none;"><span class="details-k">Погода</span><span class="details-v" id="detailsWeatherVal">—</span></div>
       </div>
 
       <div class="inline-row" style="margin-top:12px;padding-top:10px;border-top:1px solid #eaeef2;">
@@ -941,8 +942,10 @@ def _render_details_tab(
       <div class="card-head">
         <h3>Журнал событий</h3>
         <div class="log-filter-bar">
-          <label class="sub-meta" for="fLogDate">Дата:</label>
-          <input type="date" id="fLogDate" onchange="reloadDetailsLogs({iid_js})">
+          <label class="sub-meta" for="fLogDateFrom">С:</label>
+          <input type="date" id="fLogDateFrom" onchange="reloadDetailsLogs({iid_js})">
+          <label class="sub-meta" for="fLogDateTo">По:</label>
+          <input type="date" id="fLogDateTo" onchange="renderFilteredDetailsLogs()">
           <label class="sub-meta" for="fLogSeverity">Уровень:</label>
           <select id="fLogSeverity" onchange="reloadDetailsLogs({iid_js})">
             <option value="warning" selected>Предупреждения (warning+)</option>
@@ -1154,4 +1157,4 @@ def render_dashboard_page(
         script_js=render_dashboard_script(init_edit_json, discover_ha_json, init_details_json),
         details_iid=active_details_iid,
     )
-# BUILD_END: bld-20270102T1000Z-4c8e2a1f | src/web_ui.py | reorder tabs and add log filters on details tab
+# BUILD_END: bld-20270102T1026Z-6f1c3a9e | src/web_ui.py | add weather field and log date range inputs on details tab

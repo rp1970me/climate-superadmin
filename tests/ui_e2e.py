@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | tests/ui_e2e.py
+# FILE_BUILD: bld-20270102T1026Z-6f1c3a9e | tests/ui_e2e.py
 """Headless browser UI E2E smoke tests for Climate Superadmin."""
 
 from __future__ import annotations
@@ -250,4 +250,4 @@ def run_e2e() -> None:
 
 if __name__ == "__main__":
     run_e2e()
-# BUILD_END: bld-20270102T1000Z-4c8e2a1f | tests/ui_e2e.py | add v0.3.14 E2E checks for tab order, 3-level accordion, pair popover, log filters, and health modal
+# BUILD_END: bld-20270102T1026Z-6f1c3a9e | tests/ui_e2e.py | update log date range selector in E2E
