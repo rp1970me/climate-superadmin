@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T1000Z-4c8e2a1f | src/poller.py
+# FILE_BUILD: bld-20270102T1035Z-7b9d2e4a | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -846,6 +846,7 @@ def fetch_instance_rooms(
         "rooms": data.get("rooms") if isinstance(data.get("rooms"), list) else [],
         "rooms_catalog": data.get("rooms_catalog") if isinstance(data.get("rooms_catalog"), list) else [],
         "room_sensors": data.get("room_sensors") if isinstance(data.get("room_sensors"), list) else [],
+        "weather": data.get("weather") if isinstance(data.get("weather"), dict) else None,
     }
 
 
@@ -998,4 +999,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20270102T1000Z-4c8e2a1f | src/poller.py | support since filter in fetch_instance_logs
+# BUILD_END: bld-20270102T1035Z-7b9d2e4a | src/poller.py | forward weather object in fetch_instance_rooms

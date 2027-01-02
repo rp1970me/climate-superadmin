@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T1026Z-6f1c3a9e | tests/test_superadmin.py
+# FILE_BUILD: bld-20270102T1035Z-7b9d2e4a | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1389,6 +1389,38 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertIn('polygon points="12,3 3,7.5 3,16.5 12,12"', body)
 
 
+    def test_v0316_fetch_instance_rooms_forwards_weather(self) -> None:
+        self.store.upsert_instance(
+            instance_id="ic-w1",
+            display_name="Smart-IC Weather",
+            service_type="ac",
+            internal_url="http://ha-d1:8098",
+            trusted_kid="kid-w1",
+        )
+        weather_payload = {
+            "source": "weather",
+            "entity_id": "weather.forecast_home",
+            "outdoor_temp_c": 11.4,
+            "weather_state": "cloudy",
+            "safety_enabled": True,
+            "safety_blocked": False,
+        }
+
+        def _fake_http(url: str, **_kwargs):
+            if url.endswith("/api/v1/rooms"):
+                return 200, {"ok": True, "rooms": [], "rooms_catalog": [], "room_sensors": [], "weather": weather_payload}, "", ""
+            return 404, {}, "", "not_found"
+
+        with unittest.mock.patch("poller.http_json_request", side_effect=_fake_http), unittest.mock.patch(
+            "poller.build_controller_auth_headers", return_value={"Authorization": "Bearer tok"}
+        ):
+            r = runner.dispatch_http_request(self.store, "GET", "/api/v1/instances/ic-w1/rooms")
+        self.assertEqual(r["statusCode"], 200)
+        body = json.loads(r["body"])
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["weather"], weather_payload)
+
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20270102T1026Z-6f1c3a9e | tests/test_superadmin.py | test v0.3.15 prana nested state, weather display, date range, and room icon
+# BUILD_END: bld-20270102T1035Z-7b9d2e4a | tests/test_superadmin.py | test v0.3.16 weather forwarding in /api/v1/instances/{id}/rooms
