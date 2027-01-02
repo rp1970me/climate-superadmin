@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | src/poller.py
+# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | src/poller.py
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
@@ -149,13 +149,22 @@ def _worst_state(a: str, b: str) -> str:
     return a if _SEV_ORDER.get(a, 0) >= _SEV_ORDER.get(b, 0) else b
 
 
+def _is_scoped_log_entry(item: dict[str, Any]) -> bool:
+    for key in ("data", "details"):
+        sub = item.get(key)
+        if isinstance(sub, dict):
+            if str(sub.get("device_id") or "").strip() or str(sub.get("room_alias") or "").strip():
+                return True
+    return False
+
+
 def _compute_log_health_from_entries(entries: list[dict[str, Any]]) -> tuple[str, str]:
     today = datetime.now(timezone.utc).astimezone(TZ).date()
     worst = "healthy"
     last_err_ev = ""
     last_warn_ev = ""
     for item in entries:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or _is_scoped_log_entry(item):
             continue
         dt = _parse_iso_dt(item.get("ts"))
         if not dt or dt.astimezone(TZ).date() != today:
@@ -986,4 +995,4 @@ def poll_all_instances(store: SuperadminStore, *, timeout: float = HTTP_TIMEOUT_
         store.save_poll_snapshot(snap)
         results.append(snap)
     return results
-# BUILD_END: bld-20270102T0918Z-8e4b2c1f | src/poller.py | add fetch_instance_rooms and fetch_instance_logs Ed25519 proxies
+# BUILD_END: bld-20270102T0945Z-9a2d5c1e | src/poller.py | ignore device/room-scoped log entries in system health badge

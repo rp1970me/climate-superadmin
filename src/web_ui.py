@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | src/web_ui.py
+# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | src/web_ui.py
 import html
 import json
 import urllib.parse
@@ -807,6 +807,19 @@ def _render_modals(ha_host_opts: str, probe_ports_str: str, active_cidrs_str: st
       </form>
     </div>
   </div>
+
+  <div id="healthResultModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="healthModalTitle">
+    <div class="modal-box" style="max-width:500px;">
+      <div class="card-head" style="margin-bottom:10px;">
+        <h3 id="healthModalTitle">Результаты проверки health</h3>
+        <button type="button" class="btn sm" onclick="closeHealthResultModal(false)">✕</button>
+      </div>
+      <div id="healthModalBody" class="sub-meta">Выполняется проверка...</div>
+      <div class="inline-row" style="justify-content:flex-end;margin-top:14px;">
+        <button type="button" class="btn primary" onclick="closeHealthResultModal(true)">Закрыть и обновить</button>
+      </div>
+    </div>
+  </div>
 """
 
 
@@ -815,14 +828,14 @@ def _render_details_tab(
     sorted_instances: list[dict[str, Any]],
     ha_hosts_by_id: dict[str, dict[str, Any]],
     selected_instance_id: str,
-) -> str:
+) -> tuple[str, dict[str, Any] | None]:
     if not sorted_instances:
         return """
         <div class="card">
           <div class="card-head"><h3>Подробно об инстансе</h3></div>
           <div class="sub-meta" style="padding:16px 0;">Инстансы пока не добавлены.</div>
         </div>
-        """
+        """, None
 
     sel_inst = next((i for i in sorted_instances if str(i.get("instance_id") or "") == selected_instance_id), None)
     if sel_inst is None:
@@ -849,8 +862,6 @@ def _render_details_tab(
     ha_obj = ha_hosts_by_id.get(inst_ha_id) if inst_ha_id else None
     ha_label = str((ha_obj or {}).get("name") or inst_ha_id or "Без хоста")
     ver = str(sel_inst.get("version") or "—")
-    uuid_s = str(sel_inst.get("instance_uuid") or "—")
-    host_id_s = str(sel_inst.get("host_id") or "—")
     up_s = _fmt_uptime(sel_inst.get("uptime_sec")) if online else "—"
     polled_s = _fmt_ts(sel_inst.get("polled_at")) or "—"
     bind_badge = (
@@ -868,7 +879,7 @@ def _render_details_tab(
         ""
         if trusted_kid
         else (
-            '<div class="alert warn" style="margin-top:12px;">'
+            '<div class="alert warn" style="margin-top:10px;margin-bottom:0;">'
             'Инстанс не привязан доверенным ключом — загрузка телеметрии, журнала и комнат недоступна. '
             f'<button type="button" class="btn sm primary" style="margin-left:8px;" onclick="{pair_onclick}">Привязать</button>'
             "</div>"
@@ -885,17 +896,14 @@ def _render_details_tab(
         if trusted_kid
         else '<div id="detailsLogsBox"><div class="sub-meta">Доступно после привязки инстанса доверенным ключом.</div></div>'
     )
-    auto_load_script = (
-        f"<script>document.addEventListener('DOMContentLoaded', function() {{ loadDetailsData({iid_js}, {stype_js}); }});</script>"
-        if trusted_kid
-        else ""
-    )
 
-    return f"""
+    init_details = {"iid": iid, "service_type": eff_type} if trusted_kid else None
+
+    body_html = f"""
     <div class="card">
       <div class="card-head">
         <div class="inline-row">
-          <h3 style="margin-right:6px;">Инстанс:</h3>
+          <h3 style="margin-right:4px;">Инстанс:</h3>
           <select id="detailsInstSelect" onchange="onDetailsInstanceChange(this)">{sel_opts}</select>
         </div>
         <div class="inline-row">
@@ -912,19 +920,13 @@ def _render_details_tab(
         <div class="details-kv"><span class="details-k">Хост HA</span><span class="details-v">{html.escape(ha_label)}</span></div>
         <div class="details-kv"><span class="details-k">Статус HA / Здоровье</span><span class="details-v">{_ha_badge(sel_inst.get('ha_ok'), online, str(sel_inst.get('ha_error') or ''), str(sel_inst.get('ha_target') or ''))} {_health_badge(sel_inst.get('health_state'), str(sel_inst.get('health_reason') or ''))}</span></div>
         <div class="details-kv"><span class="details-k">Internal URL</span><span class="details-v mono">{html.escape(int_url)}</span></div>
-        <div class="details-kv"><span class="details-k">UUID / Host ID</span><span class="details-v mono">{html.escape(uuid_s)} / {html.escape(host_id_s)}</span></div>
         <div class="details-kv"><span class="details-k">Последний опрос</span><span class="details-v mono">{html.escape(polled_s)}</span></div>
       </div>
 
-      <div class="inline-row" style="margin-top:14px;padding-top:12px;border-top:1px solid #eaeef2;">
+      <div class="inline-row" style="margin-top:12px;padding-top:10px;border-top:1px solid #eaeef2;">
         <button type="button" class="btn sm"{disabled_attr} onclick="downloadInstFile('telemetry', {iid_js})">{_ICON_TELEMETRY} Загрузить телеметрию</button>
         <button type="button" class="btn sm"{disabled_attr} onclick="downloadInstFile('logs', {iid_js})">{_ICON_LOGS} Загрузить журнал</button>
-        <form method="post" action="/action" style="margin:0;">
-          <input type="hidden" name="action" value="poll_one">
-          <input type="hidden" name="tab" value="details">
-          <input type="hidden" name="instance_id" value="{html.escape(iid, quote=True)}">
-          <button type="submit" class="btn sm">{_ICON_POLL} Проверить health</button>
-        </form>
+        <button type="button" class="btn sm" onclick="checkInstanceHealth({iid_js})">{_ICON_POLL} Проверить health</button>
         <button type="button" class="btn sm primary"{disabled_attr} onclick="loadDetailsData({iid_js}, {stype_js})">Обновить</button>
       </div>
       {unpaired_banner}
@@ -936,11 +938,12 @@ def _render_details_tab(
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Последние предупреждения и ошибки</h3></div>
+      <div class="card-head"><h3>Системные предупреждения и ошибки</h3></div>
       {logs_init}
     </div>
-    {auto_load_script}
     """
+    return body_html, init_details
+
 
 def _render_page_shell(
     *,
@@ -951,8 +954,39 @@ def _render_page_shell(
     tab_body_html: str,
     modals_html: str,
     script_js: str,
+    details_iid: str = "",
 ) -> str:
     host_badge = f' <span class="ver" title="Адрес суперадминки">{html.escape(host_address)}</span>' if host_address else ""
+    if active_tab == "hosts":
+        poll_btn_html = (
+            '<form method="post" action="/action" style="margin:0;">'
+            '<input type="hidden" name="action" value="poll_hosts">'
+            '<input type="hidden" name="tab" value="hosts">'
+            '<button type="submit" class="btn sm primary" title="Опросить инстансы на HA-хостах">Опросить сейчас</button>'
+            '</form>'
+        )
+    elif active_tab == "details":
+        if details_iid:
+            poll_btn_html = (
+                '<form method="post" action="/action" style="margin:0;">'
+                '<input type="hidden" name="action" value="poll_one">'
+                '<input type="hidden" name="tab" value="details">'
+                f'<input type="hidden" name="instance_id" value="{html.escape(details_iid, quote=True)}">'
+                '<button type="submit" class="btn sm primary" title="Опросить выбранный инстанс">Опросить сейчас</button>'
+                '</form>'
+            )
+        else:
+            poll_btn_html = '<button type="button" class="btn sm primary" disabled>Опросить сейчас</button>'
+    elif active_tab in ("settings", "system"):
+        poll_btn_html = '<button type="button" class="btn sm primary" disabled title="Недоступно на вкладке настроек">Опросить сейчас</button>'
+    else:
+        poll_btn_html = (
+            '<form method="post" action="/action" style="margin:0;">'
+            '<input type="hidden" name="action" value="poll_all">'
+            '<input type="hidden" name="tab" value="main">'
+            '<button type="submit" class="btn sm primary" title="Опросить все инстансы">Опросить сейчас</button>'
+            '</form>'
+        )
     return f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -966,26 +1000,24 @@ def _render_page_shell(
 <body>
   <div class="wrap">
     <header>
-      <div class="inline-row">
+      <div class="inline-row" style="gap:8px;">
         <div class="brand">Climate Superadmin <span class="ver">v{html.escape(APP_VERSION)}</span>{host_badge}</div>
-        <nav class="inline-row" style="gap:6px;">
+        <nav class="inline-row" style="gap:5px;">
           <a class="btn sm {"primary" if active_tab == "main" else ""}" href="/?tab=main">Инстансы</a>
           <a class="btn sm {"primary" if active_tab == "details" else ""}" href="/?tab=details">Подробно</a>
           <a class="btn sm {"primary" if active_tab == "hosts" else ""}" href="/?tab=hosts">Хосты</a>
           <a class="btn sm {"primary" if active_tab in ("settings", "system") else ""}" href="/?tab=settings">Настройки</a>
         </nav>
       </div>
-      <div class="inline-row">
-        <form method="post" action="/action" class="inline-row" style="margin:0;">
+      <div class="inline-row" style="gap:6px;">
+        <form method="post" action="/action" class="inline-row" style="margin:0;gap:6px;">
           <input type="hidden" name="action" value="save_poll_interval">
-          <label class="sub-meta" for="poll_sec">Опрос (сек):</label>
-          <input id="poll_sec" type="number" name="poll_interval_sec" min="15" max="86400" value="{poll_sec}" style="width:90px;">
-          <button type="submit" class="btn">Сохранить</button>
+          <input type="hidden" name="tab" value="{html.escape(active_tab, quote=True)}">
+          <label class="sub-meta" for="poll_sec">Опрос:</label>
+          <input id="poll_sec" type="number" name="poll_interval_sec" min="15" max="86400" value="{poll_sec}" style="width:66px;padding:4px 7px;font-size:12px;">
+          <button type="submit" class="btn sm">Сохранить</button>
         </form>
-        <form method="post" action="/action" style="margin:0;">
-          <input type="hidden" name="action" value="poll_all">
-          <button type="submit" class="btn primary">Опросить сейчас</button>
-        </form>
+        {poll_btn_html}
       </div>
     </header>
 
@@ -1047,12 +1079,19 @@ def render_dashboard_page(
         instances, ha_hosts_by_id, filter_ha_id, filter_service_type, filter_auth
     )
 
+    init_details_obj = None
+    active_details_iid = ""
     if active_tab in ("settings", "system"):
         tab_body_html = _render_settings_tab(probe_ports_str, active_key, cidrs)
-    elif active_tab == "details":
-        tab_body_html = _render_details_tab(sorted_instances, ha_hosts_by_id, details_instance_id)
     elif active_tab == "hosts":
         tab_body_html = _render_hosts_tab(ha_hosts, inst_count_by_ha)
+    elif active_tab == "details":
+        tab_body_html, init_details_obj = _render_details_tab(sorted_instances, ha_hosts_by_id, details_instance_id)
+        if init_details_obj:
+            active_details_iid = str(init_details_obj.get("iid") or "")
+        elif sorted_instances:
+            sel_i = next((i for i in sorted_instances if str(i.get("instance_id") or "") == details_instance_id), sorted_instances[0])
+            active_details_iid = str(sel_i.get("instance_id") or "")
     else:
         tab_body_html = _render_main_tab(
             instances,
@@ -1085,6 +1124,7 @@ def render_dashboard_page(
 
     init_edit_json = json.dumps(_inst_to_modal_dict(edit_inst), ensure_ascii=False) if edit_inst else "null"
     discover_ha_json = json.dumps(str(discover_ha_id or ""), ensure_ascii=False)
+    init_details_json = json.dumps(init_details_obj, ensure_ascii=False) if init_details_obj else "null"
 
     return _render_page_shell(
         active_tab=active_tab,
@@ -1093,6 +1133,7 @@ def render_dashboard_page(
         flash_html=flash_html,
         tab_body_html=tab_body_html,
         modals_html=_render_modals(ha_host_opts, probe_ports_str, active_cidrs_str),
-        script_js=render_dashboard_script(init_edit_json, discover_ha_json),
+        script_js=render_dashboard_script(init_edit_json, discover_ha_json, init_details_json),
+        details_iid=active_details_iid,
     )
-# BUILD_END: bld-20270102T0918Z-8e4b2c1f | src/web_ui.py | add details tab, move open UI icon to row actions, link name to details
+# BUILD_END: bld-20270102T0945Z-9a2d5c1e | src/web_ui.py | compact header, smart poll button, health modal, remove UUID/Host ID

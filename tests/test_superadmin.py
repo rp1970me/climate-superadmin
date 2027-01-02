@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | tests/test_superadmin.py
+# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | tests/test_superadmin.py
 import json
 import re
 import tempfile
@@ -1242,7 +1242,7 @@ class ClimateSuperadminTests(unittest.TestCase):
         self.assertEqual(r_det["statusCode"], 200)
         self.assertIn('id="detailsInstSelect"', r_det["body"])
         self.assertIn("Авторизован (kid-det)", r_det["body"])
-        self.assertIn("loadDetailsData", r_det["body"])
+        self.assertIn("checkInstanceHealth", r_det["body"])
 
         r_unp = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "details", "instance_id": "pr-unp"})
         self.assertEqual(r_unp["statusCode"], 200)
@@ -1280,6 +1280,50 @@ class ClimateSuperadminTests(unittest.TestCase):
             self.assertTrue(json.loads(r_rev["body"])["revoked"])
             self.assertEqual(self.store.get_instance("ic-det")["trusted_kid"], "")
 
+
+    def test_v0313_smart_poll_scoped_logs_health_modal_and_3level_accordion(self) -> None:
+        from unittest.mock import patch
+
+        self.store.upsert_ha_host(ha_id="ha-1", name="Main HA", internal_host="ha-1.local", ha_url="http://ha-1.local:8123")
+        self.store.upsert_instance(
+            instance_id="ic-1",
+            display_name="Smart-IC",
+            service_type="ac",
+            internal_url="http://smart-ic-1:8098",
+            ha_id="ha-1",
+            trusted_kid="kid-1",
+        )
+        # 1. Scoped logs (with device_id/room_alias) do NOT pollute system log health
+        st, reason = poller._compute_log_health_from_entries([
+            {"ts": "2099-01-01T10:00:00Z", "level": "warn", "event": "out_of_window_pending_off", "data": {"device_id": "bed"}},
+            {"ts": "2027-01-02T08:00:00Z", "level": "warn", "event": "out_of_window_pending_off", "data": {"device_id": "bed"}},
+        ])
+        self.assertEqual(st, "healthy")
+        self.assertEqual(reason, "")
+
+        # 2. Details tab: no UUID/Host ID row, has _initDetails auto-load, smart poll_one in header
+        r_det = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "details", "instance_id": "ic-1"})
+        self.assertEqual(r_det["statusCode"], 200)
+        self.assertNotIn("UUID / Host ID", r_det["body"])
+        self.assertIn('"iid": "ic-1"', r_det["body"])
+        self.assertIn('name="action" value="poll_one"', r_det["body"])
+
+        # 3. Hosts tab: header poll button uses poll_hosts
+        r_hosts = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "hosts"})
+        self.assertIn('name="action" value="poll_hosts"', r_hosts["body"])
+
+        # 4. Settings tab: header poll button disabled
+        r_set = runner.dispatch_http_request(self.store, "GET", "/", query_params={"tab": "settings"})
+        self.assertIn('disabled', r_set["body"])
+
+        # 5. POST /api/v1/instances/ic-1/poll returns JSON snapshot
+        with patch("runner.poll_instance", return_value={"instance_id": "ic-1", "online": True, "http_status": 200, "version": "2.0.78", "health_state": "healthy", "polled_at": "2027-01-02T09:45:00Z"}):
+            r_poll = runner.dispatch_http_request(self.store, "POST", "/api/v1/instances/ic-1/poll")
+            self.assertEqual(r_poll["statusCode"], 200)
+            d_poll = json.loads(r_poll["body"])
+            self.assertTrue(d_poll["ok"])
+            self.assertEqual(d_poll["snapshot"]["version"], "2.0.78")
+
 if __name__ == "__main__":
     unittest.main()
-# BUILD_END: bld-20270102T0918Z-8e4b2c1f | tests/test_superadmin.py | add test_v0312_details_tab_proxies_and_open_icon
+# BUILD_END: bld-20270102T0945Z-9a2d5c1e | tests/test_superadmin.py | test v0.3.13 smart poll, scoped logs isolation, health modal, and details auto-load

@@ -1,4 +1,4 @@
-# FILE_BUILD: bld-20270102T0918Z-8e4b2c1f | src/runner.py
+# FILE_BUILD: bld-20270102T0945Z-9a2d5c1e | src/runner.py
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -278,6 +278,21 @@ def _act_poll_all(ctx: _ActionCtx) -> dict[str, Any] | None:
     res = poll_all_instances(ctx.store)
     online_cnt = sum(1 for r in res if r.get("online"))
     ctx.msg = f"Опрошено инстансов: {len(res)} (в сети: {online_cnt})."
+    return None
+
+
+def _act_poll_hosts(ctx: _ActionCtx) -> dict[str, Any] | None:
+    instances = [i for i in ctx.store.list_instances(only_enabled=True) if str(i.get("ha_id") or "").strip()]
+    if not instances:
+        ctx.msg, ctx.lvl = "Нет активных инстансов, привязанных к HA-хостам.", "warn"
+        return None
+    online_cnt = 0
+    for inst in instances:
+        snap = poll_instance(inst, store=ctx.store)
+        ctx.store.save_poll_snapshot(snap)
+        if snap.get("online"):
+            online_cnt += 1
+    ctx.msg = f"Опрошено хостовых инстансов: {len(instances)} (в сети: {online_cnt})."
     return None
 
 
@@ -675,6 +690,7 @@ def _act_delete_ha_host(ctx: _ActionCtx) -> dict[str, Any] | None:
 
 _ACTION_HANDLERS: dict[str, Callable[[_ActionCtx], dict[str, Any] | None]] = {
     "poll_all": _act_poll_all,
+    "poll_hosts": _act_poll_hosts,
     "poll_one": _act_poll_one,
     "save_poll_interval": _act_save_poll_interval,
     "save_instance": _act_save_instance,
@@ -715,6 +731,15 @@ def _handle_api_instance_logs(store: SuperadminStore, iid: str, q: dict[str, str
     return _json_response(res, status_code=sc)
 
 
+def _handle_api_instance_poll(store: SuperadminStore, iid: str) -> dict[str, Any]:
+    inst = store.get_instance(iid)
+    if not inst:
+        return _json_response({"ok": False, "error": f"Инстанс '{iid}' не найден."}, status_code=404)
+    snap = poll_instance(inst, store=store)
+    store.save_poll_snapshot(snap)
+    return _json_response({"ok": True, "snapshot": snap})
+
+
 def dispatch_http_request(
     store: SuperadminStore,
     method: str,
@@ -740,6 +765,11 @@ def dispatch_http_request(
         parts = clean_path.split("/")
         if len(parts) == 6 and parts[4]:
             return _handle_api_instance_logs(store, urllib.parse.unquote(parts[4]), q)
+        return _json_response({"ok": False, "error": "invalid_instance_id"}, status_code=400)
+    if clean_path.startswith("/api/v1/instances/") and clean_path.endswith("/poll") and m == "POST":
+        parts = clean_path.split("/")
+        if len(parts) == 6 and parts[4]:
+            return _handle_api_instance_poll(store, urllib.parse.unquote(parts[4]))
         return _json_response({"ok": False, "error": "invalid_instance_id"}, status_code=400)
     if clean_path == "/api/v1/instances/probe" and m == "POST":
         return _handle_api_probe(store, body_text)
@@ -883,4 +913,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-# BUILD_END: bld-20270102T0918Z-8e4b2c1f | src/runner.py | add /api/v1/instances/{id}/rooms and /logs proxy routes and details tab routing
+# BUILD_END: bld-20270102T0945Z-9a2d5c1e | src/runner.py | add POST /api/v1/instances/{id}/poll and poll_hosts
